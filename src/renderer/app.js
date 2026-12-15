@@ -242,7 +242,9 @@ function renderPresets() {
 function setRunning(running) {
   state.running = running;
   document.body.classList.toggle('live', running);
-  if (!running) ownEngineStop();
+  const bar = $('emuBar');
+  if (bar) bar.setAttribute('aria-hidden', running ? 'false' : 'true');
+  if (!running) { ownEngineStop(); closeDrawer(); }
   $('startBtn').classList.toggle('hidden', running);
   $('stopBtn').classList.toggle('hidden', !running);
   $('sessionTimer').classList.toggle('hidden', !running);

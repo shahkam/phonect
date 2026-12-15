@@ -447,6 +447,21 @@ input[type="range"] { width: 100%; margin-top: 10px; accent-color: var(--accent)
 .phone[data-frame="frameless"] { --fw: 210px; --fh: 428px; }
 .emu-bar { max-height: 440px; flex: none; }
 .stage-card { padding: 22px 26px; }
+/* Emulator panel only exists while a session is live: hidden on the
+   main page, slides in beside the frame when mirroring starts. */
+.emu-bar {
+  width: 0; padding-left: 0; padding-right: 0; border-color: transparent;
+  opacity: 0; transform: translateX(10px); pointer-events: none;
+  overflow: hidden; margin-left: -18px;
+  transition: width .35s ease, opacity .3s ease, transform .35s ease,
+    padding .35s ease, margin .35s ease, border-color .3s ease;
+}
+body.live .emu-bar {
+  width: 50px; padding-left: 6px; padding-right: 6px;
+  border-color: var(--line); opacity: 1; transform: none;
+  pointer-events: auto; margin-left: 0; overflow-y: auto; overflow-x: visible;
+}
+body:not(.live) .emu-drawer { display: none !important; }
 .log-panel { min-height: 84px; }
 body.live .phone-clock, body.live .phone-date, body.live .phone-apps { display: none; }
 body.live .phone-status { z-index: 6; }
