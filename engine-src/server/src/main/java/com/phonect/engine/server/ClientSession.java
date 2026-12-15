@@ -101,15 +101,19 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
             } else {
                 ServerLog.log("audio disabled by host option");
             }
-            if (options.clipboard) {
-                clipboardSync = new ClipboardSync(new ClipboardSync.Listener() {
-                    @Override public void onClipboard(String text) {
-                        if (running.get()) {
-                            outbound.offer(new Protocol.Packet(Protocol.TYPE_CLIPBOARD,
-                                    0, 0, text.getBytes(Protocol.UTF_8)));
-                        }
+            // Always created: Unicode text input pastes through the
+            // clipboard even when clipboard *sync* is off. The option
+            // only controls publishing phone clipboard changes.
+            clipboardSync = new ClipboardSync(new ClipboardSync.Listener() {
+                @Override public void onClipboard(String text) {
+                    if (running.get()) {
+                        outbound.offer(new Protocol.Packet(Protocol.TYPE_CLIPBOARD,
+                                0, 0, text.getBytes(Protocol.UTF_8)));
                     }
-                });
+                }
+            });
+            injector.setClipboard(clipboardSync);
+            if (options.clipboard) {
                 clipboardSync.start();
             }
 

@@ -101,4 +101,4 @@ messages. Without the flag, Phonect uses the bundled engine as before.
 - Wi-Fi mode works through the same adb forward once the device is
   connected over TCP/IP, but is untested.
 
-Protocol additions in 1.4.0: AUDIO(4) PCM16 payloads, CLIPBOARD(5), SET_CLIPBOARD(21), and `audio=`/`clipboard=` spawn options. AudioCapture uses REMOTE_SUBMIX only (never microphone fallback). ClipboardSync uses a HandlerThread and last-value echo suppression.
+Protocol additions in 1.4.0: AUDIO(4) PCM16 payloads, CLIPBOARD(5), SET_CLIPBOARD(21), and `audio=`/`clipboard=` spawn options. AudioCapture uses REMOTE_SUBMIX only (never microphone fallback). ClipboardSync uses a HandlerThread and last-value echo suppression. Text input: mappable characters go as key events; unmappable runs (Persian/Arabic/CJK/emoji) are pasted via clipboard + KEYCODE_PASTE with the previous clip restored, and the host coalesces keystrokes into one TEXT packet per short window.

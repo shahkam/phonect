@@ -464,6 +464,7 @@ test('backpressure drops stale moves/scrolls but never discrete input', async ()
   assert.equal(client.sendTouch({ action: 1, x: 1, y: 1 }), true, 'up kept');
   assert.equal(client.sendKey({ keycode: 4, action: 0 }), true, 'key kept');
   assert.equal(client.sendText('x'), true, 'text kept');
+  client.flushText(); // typed text is coalesced briefly; flush to observe it
   assert.equal(socket.writes.length, 4);
   await client.stop();
 });
@@ -521,4 +522,30 @@ test('handshake never speaks: start fails with server log tail, no respawn loop'
   h.adbRaceCloses = 100;
   await assert.rejects(h.client.start(), /could not handshake/);
   assert.equal(h.spawnCalls.length, 1);
+});
+
+test('typed Unicode text is coalesced into one packet, flushed before keys', async () => {
+  const h = makeHarness();
+  const { client } = h;
+  await client.start();
+  const socket = h.sockets[0];
+  socket.writes.length = 0; // drop handshake PING
+
+  // One call per keystroke, as the renderer sends them.
+  for (const ch of 'سلام') assert.equal(client.sendText(ch), true);
+  assert.equal(socket.writes.length, 0, 'still coalescing');
+  await sleep(60); // batch window (35ms) expires
+  let sent = new FrameParser().push(Buffer.concat(socket.writes));
+  assert.equal(sent.length, 1, 'one TEXT packet for the whole word');
+  assert.equal(sent[0].type, TYPE.TEXT);
+  assert.equal(sent[0].payload.toString('utf8'), 'سلام');
+
+  // A following key flushes pending text first, preserving order.
+  socket.writes.length = 0;
+  client.sendText('دنیا');
+  client.sendKey({ keycode: 66, action: 0 });
+  sent = new FrameParser().push(Buffer.concat(socket.writes));
+  assert.deepEqual(sent.map((f) => f.type), [TYPE.TEXT, TYPE.KEY]);
+  assert.equal(sent[0].payload.toString('utf8'), 'دنیا');
+  await client.stop();
 });

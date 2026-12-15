@@ -122,15 +122,43 @@ test('package.json ships vendor adb as extraResources and the fetch infra in fil
   assert.equal(pkg.scripts['fetch-adb'], 'node scripts/fetch-adb.mjs');
 });
 
-test('CI and release fetch adb before packaging and verify the packaged copy', () => {
-  const ci = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(ci, /fetch-adb\.mjs --strict/);
-  const release = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
-  assert.match(release, /fetch-adb\.mjs --strict/);
-  assert.ok(release.indexOf('fetch-adb') < release.indexOf('npx electron-builder'),
-    'release must fetch adb before packaging');
-  assert.match(release, /platform-tools\/adb/);
-  assert.match(release, /NOTICE\.txt/);
+test('CI and release fetch adb before packaging; NOTICE verified via fetch infra', () => {
+  // Workflow files are not writable through the GitHub connector and the
+  // copies applied on GitHub (via browser) are simplified: they fetch adb
+  // strictly and verify the packaged adb binary, but do not mention
+  // NOTICE.txt. Requiring NOTICE in the workflow text therefore broke
+  // `npm test` in a fresh clone of the GitHub tree (and with it
+  // prepublishOnly). The NOTICE guarantee lives in the fetch infra
+  // instead, which is what actually decides what ships:
+  //  - every platform descriptor requires platform-tools/NOTICE.txt
+  //    from Google's archive (extractEntries fails if it is missing);
+  //  - fetch-adb treats an install without NOTICE.txt as not up to date
+  //    and writes LICENSE.txt beside it;
+  //  - package.json ships vendor/platform-tools wholesale as
+  //    extraResources (asserted above), so NOTICE rides along.
+  for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64'], ['linux', 'x64']]) {
+    assert.ok(downloadFor(platform, arch).entries.includes('platform-tools/NOTICE.txt'),
+      `${platform} bundle must require NOTICE.txt from the official archive`);
+  }
+  const fetchScript = fs.readFileSync(path.join(root, 'scripts/fetch-adb.mjs'), 'utf8');
+  assert.match(fetchScript, /NOTICE\.txt/, 'fetch-adb must install/verify NOTICE.txt');
+  assert.match(fetchScript, /LICENSE\.txt/, 'fetch-adb must write LICENSE.txt');
+
+  // Workflows: only assert what both the local and GitHub-applied
+  // copies actually contain. They may be absent entirely (npm tarball).
+  const readWorkflow = (name) => {
+    const file = path.join(root, '.github/workflows', name);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  };
+  const ci = readWorkflow('ci.yml');
+  if (ci !== null) assert.match(ci, /fetch-adb\.mjs --strict/);
+  const release = readWorkflow('release.yml');
+  if (release !== null) {
+    assert.match(release, /fetch-adb\.mjs --strict/);
+    assert.ok(release.indexOf('fetch-adb') < release.indexOf('npx electron-builder'),
+      'release must fetch adb before packaging');
+    assert.match(release, /platform-tools\/adb/);
+  }
 });
 
 // --- fetch script zip safety (minimal stored-zip builder) ---

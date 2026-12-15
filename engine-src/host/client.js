@@ -249,6 +249,10 @@ class OwnEngineClient extends EventEmitter {
     this._childExitInfo = null;
     this._lastPingPts = null;
     this.lastServerLogs = [];
+    // Typed text is coalesced briefly (see sendText): Unicode runs are
+    // pasted on-device, and one paste per keystroke would lag badly.
+    this._textBuffer = '';
+    this._textTimer = null;
   }
 
   get connected() {
@@ -331,6 +335,7 @@ class OwnEngineClient extends EventEmitter {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
+    this._discardTextBuffer();
     this.state = 'stopping';
     this._stopPromise = (async () => {
       const socket = this._socket;
@@ -900,6 +905,7 @@ class OwnEngineClient extends EventEmitter {
     if (socket !== this._socket) return;
     this._socket = null;
     this._parser.reset();
+    this._discardTextBuffer(); // never replay stale keystrokes later
     if (this._intentionalClose) return; // stop() emits 'close'
 
     const error = this._lastSocketError
@@ -1070,26 +1076,65 @@ class OwnEngineClient extends EventEmitter {
 
   /** @returns {boolean} false when disconnected, dropped, or backpressured */
   sendTouch(touch) {
+    this.flushText();
     const packet = touchPacket(touch); // throws on invalid input
     const action = (touch && touch.action) ?? TOUCH_ACTION.DOWN;
     return this._send(packet, { droppable: action === TOUCH_ACTION.MOVE });
   }
 
   sendKey(key) {
+    this.flushText();
     return this._send(keyPacket(key));
   }
 
+  /**
+   * Queue typed text. Consecutive calls within a short window are
+   * coalesced into one TEXT packet: the renderer sends one call per
+   * keystroke, and characters with no key mapping (Persian, Arabic,
+   * CJK, emoji) are entered on-device by clipboard paste, which is
+   * far too slow per character. Any other input kind flushes first,
+   * so ordering against keys/touch/scroll is preserved.
+   */
   sendText(text) {
     if (typeof text !== 'string' || text.length === 0) return false;
+    if (!this.connected) return this._send(textPacket(text));
+    this._textBuffer += text;
+    if (this._textBuffer.length >= 128) return this.flushText();
+    if (!this._textTimer) {
+      this._textTimer = setTimeout(() => this.flushText(), 35);
+      if (this._textTimer.unref) this._textTimer.unref();
+    }
+    return true;
+  }
+
+  /** Send any coalesced typed text now. */
+  flushText() {
+    if (this._textTimer) {
+      clearTimeout(this._textTimer);
+      this._textTimer = null;
+    }
+    if (!this._textBuffer) return true;
+    const text = this._textBuffer;
+    this._textBuffer = '';
     return this._send(textPacket(text));
   }
 
+  _discardTextBuffer() {
+    if (this._textTimer) {
+      clearTimeout(this._textTimer);
+      this._textTimer = null;
+    }
+    this._textBuffer = '';
+  }
+
   sendScroll(scroll) {
+    this.flushText();
     return this._send(scrollPacket(scroll), { droppable: true });
   }
 
   sendClipboard(text) {
     if (typeof text !== 'string') return false;
+    this.flushText();
     return this._send(clipboardPacket(text));
   }
 

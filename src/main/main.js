@@ -528,7 +528,16 @@ function registerIpc() {
     return ownEngine ? ownEngine.control({ kind: 'clipboard', text }) : { ok: false, error: 'No session.' };
   });
   ipcMain.handle('device:key', (_e, serial, name) => engine.key(serial, name));
-  ipcMain.handle('device:text', (_e, serial, text) => engine.sendText(serial, text));
+  ipcMain.handle('device:text', (_e, serial, text) => {
+    // Prefer the live engine session: it types arbitrary Unicode
+    // (Persian/Arabic/CJK/emoji via clipboard paste on-device).
+    // `adb shell input text` silently drops those characters, so it
+    // is only the no-session fallback.
+    if (ownEngine && ownEngine.info().running && ownEngine.info().serial === serial) {
+      return ownEngine.control({ kind: 'text', text: String(text || '').slice(0, 500) });
+    }
+    return engine.sendText(serial, text);
+  });
   ipcMain.handle('device:url', (_e, serial, url) => engine.openUrl(serial, url));
   ipcMain.handle('device:reboot', (_e, serial, mode) => withProgress('Restarting phone', mode || '', 'task', () => engine.reboot(serial, mode)));
   ipcMain.handle('device:tool', (_e, serial, action, value) => engine.tool(serial, action, value));

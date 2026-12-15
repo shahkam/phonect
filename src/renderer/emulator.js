@@ -44,7 +44,10 @@ canvas.addEventListener('keydown', (e) => {
   if (KEYS[e.key]) { e.preventDefault();
     api.ownControl({ kind: 'key', keycode: KEYS[e.key], action: 0 });
     api.ownControl({ kind: 'key', keycode: KEYS[e.key], action: 1 });
-  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
+  } else if ([...e.key].length === 1 && !e.ctrlKey && !e.metaKey) {
+    // One code point: Persian/Arabic letters and emoji (surrogate
+    // pairs, e.key.length === 2) included. The engine pastes
+    // characters that have no key mapping.
     api.ownControl({ kind: 'text', text: e.key });
   }
 });

@@ -52,6 +52,14 @@ final class InputInjector {
     private Object inputManager;
     private Method injectMethod;
     private boolean displayIdFailureLogged;
+    private ClipboardSync clipboard;
+    private long lastPasteLogMs;
+    private long lastSkipLogMs;
+
+    /** Clipboard used to paste characters with no key mapping. */
+    void setClipboard(ClipboardSync clipboard) {
+        this.clipboard = clipboard;
+    }
 
     void setDisplaySize(int width, int height) {
         if (width > 0 && height > 0) {
@@ -227,34 +235,43 @@ final class InputInjector {
     }
 
     /**
-     * Types text by translating characters to key events through the
-     * virtual keyboard character map. That map is all-or-nothing for a
-     * whole string, so unmappable input is retried character by character
-     * and only the truly unmappable characters are dropped (and logged).
-     * Characters with no key representation at all, such as most emoji or
-     * non-Latin scripts on a Latin map, cannot be typed this way.
+     * Types text in order. Characters the virtual keyboard map can
+     * produce go as real key events; runs it cannot (Persian/Arabic,
+     * CJK, emoji, most non-Latin scripts) go through the clipboard:
+     * set clip, inject KEYCODE_PASTE, restore the previous clip. That
+     * is the only reliable way to enter arbitrary Unicode into another
+     * app from the shell user -- KeyEvent.ACTION_MULTIPLE character
+     * strings are ignored by most modern editors/IMEs.
+     *
+     * <p>Segments are flushed in original order, so mixed text like
+     * "hello \u0633\u0644\u0627\u0645 123" lands exactly as typed. The host
+     * batches keystrokes, so a paste normally carries a whole word or
+     * more, not one character at a time.</p>
      */
     void text(String text) {
         if (text == null || text.length() == 0) {
             return;
         }
         KeyCharacterMap map = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
-        List<KeyEvent> events = new ArrayList<KeyEvent>();
+        List<KeyEvent> pendingKeys = new ArrayList<KeyEvent>();
+        StringBuilder pendingPaste = new StringBuilder();
         int skipped = 0;
         int i = 0;
         while (i < text.length()) {
             char c = text.charAt(i);
             int special = specialKeyCode(c);
             if (special != KeyEvent.KEYCODE_UNKNOWN) {
+                skipped += flushPaste(pendingKeys, pendingPaste);
                 long now = SystemClock.uptimeMillis();
-                events.add(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, special,
+                pendingKeys.add(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, special,
                         0, 0, VIRTUAL_DEVICE_ID, 0, 0, InputDevice.SOURCE_KEYBOARD));
-                events.add(new KeyEvent(now, now, KeyEvent.ACTION_UP, special,
+                pendingKeys.add(new KeyEvent(now, now, KeyEvent.ACTION_UP, special,
                         0, 0, VIRTUAL_DEVICE_ID, 0, 0, InputDevice.SOURCE_KEYBOARD));
                 i++;
                 continue;
             }
-            // Consume a run of ordinary characters in one translation.
+            // Consume a run of ordinary characters in one translation;
+            // that preserves dead-key composition for Latin scripts.
             int start = i;
             while (i < text.length()
                     && specialKeyCode(text.charAt(i)) == KeyEvent.KEYCODE_UNKNOWN) {
@@ -263,30 +280,82 @@ final class InputInjector {
             char[] run = text.substring(start, i).toCharArray();
             KeyEvent[] translated = map == null ? null : map.getEvents(run);
             if (translated != null) {
+                skipped += flushPaste(pendingKeys, pendingPaste);
                 for (KeyEvent event : translated) {
-                    events.add(event);
+                    pendingKeys.add(event);
                 }
-            } else {
-                for (char single : run) {
-                    KeyEvent[] one = map == null ? null : map.getEvents(new char[]{single});
-                    if (one == null) {
-                        skipped++;
-                    } else {
-                        for (KeyEvent event : one) {
-                            events.add(event);
-                        }
+                continue;
+            }
+            // Mixed/unmappable run: split per character, grouping
+            // consecutive unmappable ones into a single paste.
+            for (char single : run) {
+                KeyEvent[] one = map == null ? null : map.getEvents(new char[]{single});
+                if (one == null) {
+                    pendingPaste.append(single);
+                } else {
+                    skipped += flushPaste(pendingKeys, pendingPaste);
+                    for (KeyEvent event : one) {
+                        pendingKeys.add(event);
                     }
                 }
             }
         }
+        // Order matters: keys queued before a paste must land first.
+        flushKeys(pendingKeys);
+        skipped += flushPaste(pendingKeys, pendingPaste);
+        if (skipped > 0) {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastSkipLogMs >= 10000L) {
+                lastSkipLogMs = now;
+                ServerLog.log("text input: " + skipped
+                        + " character(s) could not be typed or pasted and were skipped");
+            }
+        }
+    }
+
+    private void flushKeys(List<KeyEvent> events) {
         for (KeyEvent event : events) {
             event.setSource(InputDevice.SOURCE_KEYBOARD);
             inject(event);
         }
-        if (skipped > 0) {
-            ServerLog.log("text input: " + skipped
-                    + " character(s) have no key mapping and were skipped");
+        events.clear();
+    }
+
+    /**
+     * Pastes the buffered unmappable run, if any.
+     *
+     * @return characters skipped because no clipboard was available
+     */
+    private int flushPaste(List<KeyEvent> pendingKeys, StringBuilder pendingPaste) {
+        if (pendingPaste.length() == 0) {
+            return 0;
         }
+        // Order matters: keys queued before this paste must land first.
+        flushKeys(pendingKeys);
+        final String chunk = pendingPaste.toString();
+        pendingPaste.setLength(0);
+        ClipboardSync clip = clipboard;
+        boolean pasted = clip != null && clip.pasteText(chunk, new Runnable() {
+            @Override public void run() {
+                long now = SystemClock.uptimeMillis();
+                inject(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_PASTE, 0, 0, VIRTUAL_DEVICE_ID, 0, 0,
+                        InputDevice.SOURCE_KEYBOARD));
+                inject(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                        KeyEvent.KEYCODE_PASTE, 0, 0, VIRTUAL_DEVICE_ID, 0, 0,
+                        InputDevice.SOURCE_KEYBOARD));
+            }
+        });
+        if (!pasted) {
+            return chunk.codePointCount(0, chunk.length());
+        }
+        long now = SystemClock.uptimeMillis();
+        if (now - lastPasteLogMs >= 10000L) {
+            lastPasteLogMs = now;
+            ServerLog.log("unicode text input via clipboard paste ("
+                    + chunk.codePointCount(0, chunk.length()) + " character(s))");
+        }
+        return 0;
     }
 
     private static int specialKeyCode(char c) {
