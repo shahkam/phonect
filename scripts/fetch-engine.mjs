@@ -53,8 +53,16 @@ function extract(archive, dest) {
   fs.mkdirSync(dest, { recursive: true });
   if (archive.endsWith('.zip')) {
     if (platform === 'win32') {
-      execFileSync('powershell', ['-NoProfile', '-Command',
-        `Expand-Archive -Force -Path '${archive}' -DestinationPath '${dest}'`], { stdio: 'inherit' });
+      // Prefer tar.exe (bsdtar, bundled with Windows 10+): Expand-Archive
+      // fails on some CI runners when the Microsoft.PowerShell.Archive
+      // module cannot load. Fall back to PowerShell if tar is unavailable.
+      try {
+        execFileSync('tar', ['-xf', archive, '-C', dest], { stdio: 'inherit' });
+      } catch {
+        const q = (p) => `'${p.replace(/'/g, "''")}'`;
+        execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+          `Expand-Archive -Force -Path ${q(archive)} -DestinationPath ${q(dest)}`], { stdio: 'inherit' });
+      }
     } else {
       execFileSync('unzip', ['-o', '-q', archive, '-d', dest], { stdio: 'inherit' });
     }
