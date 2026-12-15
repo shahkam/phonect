@@ -8,6 +8,7 @@ const { KEY_EVENTS } = require('../core/args');
 const { isSerial, isHost, isPort, isPairingCode } = require('../core/validate');
 const { buildToolArgs } = require('../core/tools');
 const { parseAdbPercent } = require('../core/progress');
+const { resolveAdb, findAdb } = require('../core/adb-bundle');
 
 const exe = (name) => (process.platform === 'win32' ? `${name}.exe` : name);
 
@@ -24,28 +25,6 @@ function encodeInputText(value) {
     .replace(/([&|;<>()$`\\"'])/g, '\\$1');
 }
 
-const os = require('node:os');
-
-/** Locate adb: explicit env, then common Android SDK locations, then PATH.
- *  Phonect does not bundle adb; install Android SDK Platform-Tools. */
-function findAdb() {
-  const candidates = [];
-  if (process.env.PHONECT_ADB) candidates.push(process.env.PHONECT_ADB);
-  if (process.env.ADB) candidates.push(process.env.ADB);
-  const home = os.homedir();
-  const sdkRoots = [
-    process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT,
-    path.join(home, 'Android', 'Sdk'),
-    path.join(home, 'Library', 'Android', 'sdk'),
-    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk'),
-    '/usr/lib/android-sdk', '/opt/android-sdk', '/usr/local/lib/android-sdk'
-  ].filter(Boolean);
-  for (const rootDir of sdkRoots) candidates.push(path.join(rootDir, 'platform-tools', exe('adb')));
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) return candidate;
-  }
-  return exe('adb'); // fall back to PATH
-}
 
 function run(file, args, { timeout = 20000, binary = false } = {}) {
   return new Promise((resolve) => {
@@ -97,15 +76,18 @@ class Engine {
   constructor(app, log) {
     this.app = app;
     this.log = log || (() => {});
-    this.adb = findAdb();
+    const resolved = resolveAdb({ app });
+    this.adb = resolved.path;
+    this.adbSource = resolved.source;
+    this.adbBundled = resolved.bundled;
   }
 
   async status() {
     const adb = await run(this.adb, ['version'], { timeout: 8000 });
     return {
-      adb: { found: adb.ok, version: parseVersion(adb.stdout), path: this.adb },
+      adb: { found: adb.ok, version: parseVersion(adb.stdout), path: this.adb, source: this.adbSource, bundled: this.adbBundled },
       guidance: adb.ok ? '' :
-        'adb not found. Install Android SDK Platform-Tools and make sure adb is on your PATH: https://developer.android.com/tools/releases/platform-tools',
+        'Bundled adb is unavailable and no system adb was found. Reinstall Phonect, or install Android SDK Platform-Tools: https://developer.android.com/tools/releases/platform-tools',
       platform: process.platform,
       arch: process.arch
     };

@@ -29,14 +29,18 @@ final class Options {
     final int maxSize;
     final int bitRate;
     final int fps;
+    final boolean audio;
+    final boolean clipboard;
 
     private Options(String socketName, boolean tunnelForward,
-                    int maxSize, int bitRate, int fps) {
+                    int maxSize, int bitRate, int fps, boolean audio, boolean clipboard) {
         this.socketName = socketName;
         this.tunnelForward = tunnelForward;
         this.maxSize = maxSize;
         this.bitRate = bitRate;
         this.fps = fps;
+        this.audio = audio;
+        this.clipboard = clipboard;
     }
 
     static Options parse(String[] args) {
@@ -45,6 +49,8 @@ final class Options {
         int maxSize = DEFAULT_MAX_SIZE;
         int bitRate = DEFAULT_BIT_RATE;
         int fps = DEFAULT_FPS;
+        boolean audio = true;
+        boolean clipboard = true;
 
         if (args != null) {
             for (String arg : args) {
@@ -71,6 +77,14 @@ final class Options {
                     tunnelForward = "true".equalsIgnoreCase(value);
                     continue;
                 }
+                if ("audio".equals(key)) {
+                    audio = !"false".equalsIgnoreCase(value) && !"0".equals(value);
+                    continue;
+                }
+                if ("clipboard".equals(key)) {
+                    clipboard = !"false".equalsIgnoreCase(value) && !"0".equals(value);
+                    continue;
+                }
                 Integer number = parseInt(value);
                 if (number == null) {
                     ServerLog.stdout("ignoring non-numeric value for " + key + ": " + value);
@@ -95,7 +109,7 @@ final class Options {
         }
         bitRate = clamp(bitRate, 100000, 100000000, DEFAULT_BIT_RATE);
         fps = clamp(fps, 1, 120, DEFAULT_FPS);
-        return new Options(socketName, tunnelForward, maxSize, bitRate, fps);
+        return new Options(socketName, tunnelForward, maxSize, bitRate, fps, audio, clipboard);
     }
 
     private static boolean isValidSocketName(String value) {
@@ -155,6 +169,6 @@ final class Options {
     @Override
     public String toString() {
         return "socket=" + socketName + " tunnelForward=" + tunnelForward
-                + " maxSize=" + maxSize + " bitRate=" + bitRate + " fps=" + fps;
+                + " maxSize=" + maxSize + " bitRate=" + bitRate + " fps=" + fps + " audio=" + audio + " clipboard=" + clipboard;
     }
 }

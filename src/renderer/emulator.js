@@ -115,3 +115,97 @@ if (params.get('demo')) {
   setStatus('');
 }
 canvas.focus();
+
+/* ---------- phone audio (PCM -> WebAudio) ---------- */
+const audioState = { ctx: null, gain: null, dest: null, nextTime: 0, volume: 0.8, muted: false };
+function ensureAudio() {
+  if (audioState.ctx) return audioState.ctx;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  audioState.ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' });
+  audioState.gain = audioState.ctx.createGain();
+  audioState.gain.gain.value = audioState.muted ? 0 : audioState.volume;
+  audioState.dest = audioState.ctx.createMediaStreamDestination();
+  audioState.gain.connect(audioState.ctx.destination);
+  audioState.gain.connect(audioState.dest);
+  audioState.nextTime = 0;
+  return audioState.ctx;
+}
+function playAudio(event) {
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  const pcm = new Int16Array(event.data);
+  const frames = Math.floor(pcm.length / event.channels);
+  if (!frames) return;
+  const buffer = ctx.createBuffer(event.channels, frames, event.sampleRate);
+  for (let ch = 0; ch < event.channels; ch++) {
+    const out = buffer.getChannelData(ch);
+    for (let i = 0; i < frames; i++) out[i] = pcm[i * event.channels + ch] / 32768;
+  }
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audioState.gain);
+  const now = ctx.currentTime + 0.03;
+  if (audioState.nextTime < now || audioState.nextTime > now + 0.5) audioState.nextTime = now;
+  source.start(audioState.nextTime);
+  audioState.nextTime += buffer.duration;
+}
+if (api.onSessionEvent) {
+  api.onSessionEvent((event) => { if (event.type === 'own-audio') playAudio(event); });
+}
+if (api.onAudioControl) {
+  api.onAudioControl(({ volume, muted }) => {
+    audioState.volume = Math.max(0, Math.min(1, Number(volume ?? 80) / 100));
+    audioState.muted = Boolean(muted);
+    if (audioState.gain) audioState.gain.gain.value = audioState.muted ? 0 : audioState.volume;
+  });
+}
+if (api.getSettings) {
+  api.getSettings().then(({ settings }) => {
+    audioState.volume = (settings.audioVolume ?? 80) / 100;
+    audioState.muted = Boolean(settings.audioMuted);
+  }).catch(() => {});
+}
+
+/* ---------- recording (canvas + audio -> MediaRecorder) ---------- */
+const recordingState = { recorder: null };
+function pickMime() {
+  const candidates = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4',
+    'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  return candidates.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+}
+async function startRecording() {
+  if (recordingState.recorder) return;
+  try {
+    if (!window.MediaRecorder) throw new Error('MediaRecorder is not available in this build');
+    ensureAudio();
+    const stream = canvas.captureStream(60);
+    if (audioState.dest) {
+      for (const track of audioState.dest.stream.getAudioTracks()) stream.addTrack(track);
+    }
+    const mime = pickMime();
+    const recorder = new MediaRecorder(stream, {
+      ...(mime ? { mimeType: mime } : {}),
+      videoBitsPerSecond: 12000000,
+      audioBitsPerSecond: 128000
+    });
+    recordingState.recorder = recorder;
+    recorder.ondataavailable = async (e) => {
+      if (e.data && e.data.size) api.sendRecordChunk(await e.data.arrayBuffer());
+    };
+    recorder.onstop = () => { recordingState.recorder = null; setStatus(''); };
+    recorder.onerror = (e) => api.recordError(e.error ? e.error.message : 'MediaRecorder error');
+    recorder.start(1000);
+    api.recordStarted({ mime: recorder.mimeType || mime });
+    setStatus('● Recording');
+  } catch (err) {
+    api.recordError(err.message);
+  }
+}
+function stopRecording() {
+  const recorder = recordingState.recorder;
+  if (recorder && recorder.state !== 'inactive') recorder.stop();
+}
+if (api.onRecordStart) api.onRecordStart(() => startRecording());
+if (api.onRecordStop) api.onRecordStop(() => stopRecording());

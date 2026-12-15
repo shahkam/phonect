@@ -289,9 +289,9 @@ function renderFramePicker() {
 }
 
 /* ---------- settings ---------- */
-const TOGGLES = ['audio', 'stayAwake', 'turnScreenOff', 'alwaysOnTop', 'fullscreen', 'showTouches', 'viewOnly', 'powerOffOnClose', 'record'];
+const TOGGLES = ['audio', 'clipboardSync', 'stayAwake', 'turnScreenOff', 'alwaysOnTop', 'fullscreen', 'showTouches', 'viewOnly', 'powerOffOnClose', 'record'];
 const SELECTS = ['codec', 'keyboard', 'mouse'];
-const SLIDERS = ['maxSize', 'bitRate', 'maxFps'];
+const SLIDERS = ['maxSize', 'bitRate', 'maxFps', 'audioVolume'];
 
 function applySettings() {
   const s = state.settings;
@@ -325,6 +325,7 @@ function renderOutputs() {
   $('maxSizeOut').textContent = `${$('maxSize').value}px`;
   $('bitRateOut').textContent = `${$('bitRate').value} Mbps`;
   $('maxFpsOut').textContent = `${$('maxFps').value} fps`;
+  $('audioVolumeOut').textContent = `${$('audioVolume').value}%`;
 }
 
 function renderPresets() {
@@ -640,7 +641,7 @@ async function init() {
     $('engineBadge').classList.add('ok');
     $('aboutVersion').textContent = '1.0.0';
     $('aboutPlatform').textContent = demo === 'macos' ? 'macOS' : demo === 'windows' ? 'Windows' : 'Linux';
-    $('aboutEngine').textContent = 'Phonect engine · adb';
+    $('aboutEngine').textContent = 'Phonect engine · bundled adb';
     applySettings();
     hideSplash();
     await refreshDevices();
@@ -672,12 +673,12 @@ async function init() {
   $('aboutEngine').textContent = ready
     ? `Phonect proprietary engine · adb ${engine.adb.version}` : 'adb not found';
   const badge = $('engineBadge');
-  badge.textContent = ready ? 'Phonect engine ready' : 'adb not found — install Platform-Tools';
+  badge.textContent = ready ? 'Phonect engine ready' : 'adb not found';
   badge.classList.add(ready ? 'ok' : 'bad');
   applySettings();
   await refreshDevices(true);
   log(`Phonect ${info.version} ready on ${info.platform}.`);
-  if (!ready) log(engine.guidance || 'adb not found. Install Android SDK Platform-Tools.');
+  if (!ready) log(engine.guidance || 'Bundled adb unavailable and no system adb found.');
   setInterval(() => { if (!state.running) refreshDevices(true); }, 6000);
 }
 

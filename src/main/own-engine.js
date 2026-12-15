@@ -50,6 +50,8 @@ class OwnEngineSession {
         ? (Number(options.bitRate) < 1000 ? Number(options.bitRate) * 1000000 : Number(options.bitRate))
         : 8000000,
       fps: options && options.maxFps ? Number(options.maxFps) : 60,
+      audio: !options || options.audio !== false,
+      clipboard: !options || options.clipboardSync !== false,
       log: this.log
     });
     this.client = client;
@@ -59,6 +61,8 @@ class OwnEngineSession {
     let resolveHello;
     const helloSeen = new Promise((resolve) => { resolveHello = resolve; });
     client.on('hello', (hello) => { resolveHello(hello); onEvent({ type: 'own-hello', ...hello }); });
+    client.on('audio', ({ sampleRate, channels, pcm, ptsMicros }) => onEvent({ type: 'own-audio', sampleRate, channels, ptsMicros, data: pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) }));
+    client.on('clipboard', (text) => onEvent({ type: 'own-clipboard', text }));
     client.on('log', (line) => onEvent({ type: 'log', line: `[phonect-engine] ${line}` }));
     client.on('video', ({ data, keyframe, config, ptsMicros }) => {
       try {
@@ -142,6 +146,7 @@ class OwnEngineSession {
       case 'key': this.client.sendKey(msg); break;
       case 'text': this.client.sendText(String(msg.text || '')); break;
       case 'scroll': this.client.sendScroll(msg); break;
+      case 'clipboard': this.client.sendClipboard(String(msg.text || '')); break;
       default: return { ok: false, error: 'Unknown control message.' };
     }
     return { ok: true };

@@ -106,7 +106,7 @@
           <span id="sessionTimer" class="timer hidden">00:00</span>
         </div>
         <ul class="feature-strip">
-          <li>USB &amp; Wi-Fi</li><li>Up to 120 fps</li><li>H.264 / H.265 / AV1</li><li>Record MP4</li><li>Drag files in</li>
+          <li>USB &amp; Wi-Fi</li><li>Up to 120 fps</li><li>H.264</li><li>Audio + clipboard</li><li>Record WebM/MP4</li><li>Drag files in</li>
         </ul>
       </div>
     </div>
@@ -162,8 +162,7 @@
       <label>Video codec
         <select id="codec">
           <option value="h264">H.264 — most compatible</option>
-          <option value="h265">H.265 — sharper, less bandwidth</option>
-          <option value="av1">AV1 — newest phones</option>
+          
         </select>
       </label>
       <label>Keyboard
@@ -185,6 +184,7 @@
 
       <div class="toggles">
         <label class="toggle"><input id="audio" type="checkbox"><span></span>Phone audio</label>
+        <label class="toggle"><input id="clipboardSync" type="checkbox"><span></span>Clipboard sync</label>
         <label class="toggle"><input id="stayAwake" type="checkbox"><span></span>Keep phone awake</label>
         <label class="toggle"><input id="turnScreenOff" type="checkbox"><span></span>Turn phone screen off</label>
         <label class="toggle"><input id="alwaysOnTop" type="checkbox"><span></span>Window always on top</label>
@@ -194,6 +194,9 @@
         <label class="toggle"><input id="powerOffOnClose" type="checkbox"><span></span>Power off phone on close</label>
       </div>
 
+      <label class="slider">Desktop audio volume <output id="audioVolumeOut"></output>
+        <input id="audioVolume" type="range" min="0" max="100" step="5">
+      </label>
       <div class="record-box">
         <label class="toggle"><input id="record" type="checkbox"><span></span>Record session</label>
         <div class="row">
@@ -231,7 +234,7 @@
       </dl>
       <button id="releasesBtn" class="secondary wide" type="button">Downloads &amp; releases</button>
       <button id="issuesBtn" class="secondary wide" type="button">Report an issue</button>
-      <p class="hint">Mirroring is powered by Phonect's own proprietary engine. Phonect uses your system adb (Android SDK Platform-Tools) to talk to the phone.</p>
+      <p class="hint">Mirroring is powered by Phonect's own proprietary engine. Phonect bundles adb (Android SDK Platform-Tools) and falls back to your system adb if needed.</p>
     </section>
   </aside>
 </main>

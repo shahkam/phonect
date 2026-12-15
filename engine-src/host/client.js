@@ -96,6 +96,9 @@ const {
   textPacket,
   scrollPacket,
   pingPacket,
+  clipboardPacket,
+  parseAudio,
+  parseClipboard,
   parseHello,
 } = require('./protocol');
 
@@ -151,6 +154,8 @@ class OwnEngineClient extends EventEmitter {
       maxSize = 1920,
       bitRate = 8_000_000,
       fps = 60,
+      audio = true,
+      clipboard = true,
       log,
       reconnect = true,
       reconnectInitialDelayMs = 500,
@@ -182,6 +187,8 @@ class OwnEngineClient extends EventEmitter {
     this.maxSize = positiveInt(maxSize, 1920, 'maxSize');
     this.bitRate = positiveInt(bitRate, 8_000_000, 'bitRate');
     this.fps = positiveInt(fps, 60, 'fps', 1000);
+    this.audio = audio !== false;
+    this.clipboard = clipboard !== false;
     this._logOption = log;
 
     this.reconnect = reconnect !== false;
@@ -560,6 +567,8 @@ class OwnEngineClient extends EventEmitter {
       `maxSize=${this.maxSize}`,
       `bitRate=${this.bitRate}`,
       `fps=${this.fps}`,
+      `audio=${this.audio}`,
+      `clipboard=${this.clipboard}`,
     ];
     this._log('info',
       `spawning engine server on ${this.serial} (socket ${socketName}, `
@@ -1001,6 +1010,19 @@ class OwnEngineClient extends EventEmitter {
           flags: frame.flags,
         });
         break;
+      case TYPE.AUDIO: {
+        try {
+          const audio = parseAudio(frame.payload);
+          this.stats.audioFrames = (this.stats.audioFrames || 0) + 1;
+          this.emit('audio', { ...audio, ptsMicros: frame.ptsMicros, flags: frame.flags });
+        } catch (err) { this._log('warn', `invalid AUDIO: ${err.message}`); }
+        break;
+      }
+      case TYPE.CLIPBOARD: {
+        try { this.emit('clipboard', parseClipboard(frame.payload)); }
+        catch (err) { this._log('warn', `invalid CLIPBOARD: ${err.message}`); }
+        break;
+      }
       case TYPE.LOG: {
         const line = frame.payload.toString('utf8').replace(/\r?\n$/, '');
         this._rememberServerLog(line);
@@ -1064,6 +1086,11 @@ class OwnEngineClient extends EventEmitter {
 
   sendScroll(scroll) {
     return this._send(scrollPacket(scroll), { droppable: true });
+  }
+
+  sendClipboard(text) {
+    if (typeof text !== 'string') return false;
+    return this._send(clipboardPacket(text));
   }
 
   ping() {

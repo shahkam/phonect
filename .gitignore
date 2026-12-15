@@ -15,3 +15,6 @@ assets/icon.png
 .DS_Store
 Thumbs.db
 docs/screenshots/*.png
+# Bundled adb is fetched (pinned + checksum-verified) by
+# scripts/fetch-adb.mjs in postinstall/CI; never commit the binary.
+vendor/platform-tools/

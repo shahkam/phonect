@@ -2,7 +2,7 @@
 
 Phonect mirrors and controls your Android phone from Windows, macOS and
 Linux, using its own proprietary engine. You need **adb** (Android SDK
-Platform-Tools) installed and on your PATH.
+Platform-Tools) is bundled; no separate adb install is needed.
 
 ## Connect your phone
 
@@ -83,3 +83,7 @@ download instead.) The banner can be closed with its ✕ button.
 - On slow Wi-Fi, the **Performance** preset keeps the picture smooth.
 - If mirroring fails to start, read the session log in the main window —
   the engine reports the exact reason there.
+
+## Audio, clipboard, recording
+
+Use Quality toggles for Phone audio and Clipboard sync. The panel audio button controls desktop volume/mute, the clipboard button toggles sync or sends the desktop clipboard now, and the record button starts/stops a WebM/MP4 recording with progress in the main window. Some phones block playback-audio capture; if so the log says so and mirroring continues without audio.

@@ -14,7 +14,7 @@ const required = [
   'src/renderer/emulator.html', 'src/renderer/emulator.css', 'src/renderer/emulator.js', 'src/core/panel.js', 'src/core/progress.js',
   'assets/icon.svg', 'bin/phonect.js', 'scripts/postinstall.mjs', 'docs/INSTALL.md', 'docs/USER_GUIDE.md',
   'build-resources/after-install.sh', 'build-resources/after-remove.sh', 'src/core/launch.js',
-  'src/core/server-jar.js', 'src/core/self-update.js', 'engine-src/dist/phonect-server.jar.b64',
+  'src/core/server-jar.js', 'src/core/adb-bundle.js', 'src/core/recording.js', 'scripts/fetch-adb.mjs', 'THIRD_PARTY_NOTICES.md', 'src/core/self-update.js', 'engine-src/dist/phonect-server.jar.b64',
   'docs/screenshots/phonect-windows.svg', 'docs/screenshots/phonect-macos.svg',
   'docs/screenshots/phonect-linux.svg', 'package-lock.json'
 ];
@@ -71,6 +71,7 @@ for (const wf of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) 
     }
   }
   const extra = (pkg.build && pkg.build.extraResources) || [];
+  if (!extra.some((e) => e.from === 'vendor/platform-tools' && e.to === 'platform-tools')) { console.error('electron-builder extraResources must ship platform-tools adb'); failed = true; }
   if (!extra.some((e) => e.from === 'engine-src/dist/phonect-server.jar' && e.to === 'engine/phonect-server.jar')) {
     console.error('electron-builder extraResources must ship engine/phonect-server.jar'); failed = true;
   }

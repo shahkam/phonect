@@ -48,7 +48,7 @@ PATH: https://developer.android.com/tools/releases/platform-tools
 Grab the latest build from the
 [**Releases page**](https://github.com/shahkam/phonect/releases/latest).
 Mirroring uses Phonect's own proprietary engine. You also need adb
-(Android SDK Platform-Tools) installed and on your PATH.
+adb is bundled; system adb is only a fallback.
 
 | Platform | File |
 |---|---|
@@ -141,4 +141,11 @@ developer who built this platform independently, end to end.
 Phonect is released under the [MIT License](LICENSE).
 Mirroring is powered by Phonect's own proprietary engine
 (see `engine-src/LICENSE`). Phonect talks to the phone through your
-system adb (Android SDK Platform-Tools), which is not bundled.
+bundled adb (Android SDK Platform-Tools 37.0.3), with system adb as fallback.
+
+## Audio, clipboard and recording (1.4.0)
+
+- **Phone audio** is captured on-device via REMOTE_SUBMIX and streamed as 48 kHz stereo PCM to WebAudio, with desktop volume/mute in the panel. Some OEM builds block or silence playback capture; Phonect logs that honestly and video continues. It never substitutes microphone audio.
+- **Clipboard sync** is two-way text sync (256 KiB cap) with loop protection; toggle it in Quality settings or the panel.
+- **Recording** starts/stops from the panel, shows elapsed time/size progress, and saves WebM or MP4 depending on Chromium MediaRecorder support.
+- **Bundled adb**: packaged builds ship pinned Platform-Tools 37.0.3 in extraResources; npm postinstall fetches the same checksum-verified bundle. Runtime never downloads, so instant open is preserved. Linux arm64/Windows arm64 fall back to system adb.

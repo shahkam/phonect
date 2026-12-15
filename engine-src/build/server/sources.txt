@@ -1,4 +1,6 @@
+/home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/AudioCapture.java
 /home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/ClientSession.java
+/home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/ClipboardSync.java
 /home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/DisplayProbe.java
 /home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/EncoderPipeline.java
 /home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/InputInjector.java

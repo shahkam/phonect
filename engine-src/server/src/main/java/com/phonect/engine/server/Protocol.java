@@ -20,8 +20,8 @@ import java.nio.charset.Charset;
  * 20      n     payload
  * </pre>
  *
- * Server to host: HELLO(0), VIDEO(1), LOG(2), PONG(3).
- * Host to server: TOUCH(16), KEY(17), TEXT(18), SCROLL(19), PING(20).
+ * Server to host: HELLO(0), VIDEO(1), LOG(2), PONG(3), AUDIO(4), CLIPBOARD(5).
+ * Host to server: TOUCH(16), KEY(17), TEXT(18), SCROLL(19), PING(20), SET_CLIPBOARD(21).
  * VIDEO flags: bit0 keyframe, bit1 codec configuration (SPS/PPS).
  */
 final class Protocol {
@@ -35,12 +35,15 @@ final class Protocol {
     static final int TYPE_VIDEO = 1;
     static final int TYPE_LOG = 2;
     static final int TYPE_PONG = 3;
+    static final int TYPE_AUDIO = 4;
+    static final int TYPE_CLIPBOARD = 5;
 
     static final int TYPE_TOUCH = 16;
     static final int TYPE_KEY = 17;
     static final int TYPE_TEXT = 18;
     static final int TYPE_SCROLL = 19;
     static final int TYPE_PING = 20;
+    static final int TYPE_SET_CLIPBOARD = 21;
 
     static final int FLAG_KEYFRAME = 1;
     static final int FLAG_CODEC_CONFIG = 2;
@@ -63,6 +66,10 @@ final class Protocol {
 
         boolean isVideo() {
             return type == TYPE_VIDEO;
+        }
+
+        boolean isDroppableMedia() {
+            return type == TYPE_AUDIO || (isVideo() && !isKeyframeOrConfig());
         }
 
         boolean isKeyframeOrConfig() {

@@ -3,7 +3,7 @@
 Phonect runs on **Windows 10/11 (64-bit)**, **macOS** (Intel and Apple Silicon)
 and **Linux (64-bit)**. Mirroring uses Phonect's own proprietary engine,
 which ships with the app. You also need **adb** (Android SDK
-Platform-Tools) installed and on your PATH:
+Platform-Tools) is bundled with Phonect; no separate install is needed. System adb is only a fallback.
 https://developer.android.com/tools/releases/platform-tools
 
 Download the latest build from the
@@ -91,5 +91,5 @@ Package installers for your platform with `npm run dist`
 | "Unauthorized" device | Revoke USB debugging authorizations in Developer options, reconnect, and tap **Allow** again. |
 | Wi-Fi connect fails | Phone and computer must share the same network. Re-check the IP and port shown under Wireless debugging; pair again if the port changed. |
 | Black screen / no video | Lower the resolution cap in the Quality tab and check the session log — the engine reports the exact capture error there. |
-| adb not found | Install Android SDK Platform-Tools and make sure `adb` is on your PATH (or set `PHONECT_ADB` to its full path), then restart Phonect. |
+| adb not found | Reinstall Phonect so bundled adb is fetched, or install Android SDK Platform-Tools / set `PHONECT_ADB`, then restart Phonect. |
 | Engine server missing | Update/reinstall Phonect (`npm install -g --allow-scripts=phonect,electron phonect@latest`); the engine server ships inside the package. |

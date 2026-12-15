@@ -47,7 +47,7 @@ final class OutboundQueue {
             boolean fits = queue.size() < MAX_PACKETS
                     && queuedBytes + size <= MAX_BYTES;
             if (!fits) {
-                if (packet.isVideo() && !packet.isKeyframeOrConfig()) {
+                if (packet.isDroppableMedia()) {
                     droppedVideo++;
                     notifyDrop = true;
                     droppedSnapshot = droppedVideo;
@@ -64,7 +64,7 @@ final class OutboundQueue {
                     if (queue.size() < MAX_PACKETS
                             && queuedBytes + size <= MAX_BYTES) {
                         enqueueLocked(packet);
-                    } else if (packet.isVideo()) {
+                    } else if (packet.isDroppableMedia()) {
                         droppedVideo++;
                         notifyDrop = true;
                         droppedSnapshot = droppedVideo;
@@ -100,10 +100,10 @@ final class OutboundQueue {
         Protocol.Packet oldestKeyframe = null;
         while (it.hasNext()) {
             Protocol.Packet candidate = it.next();
-            if (!candidate.isVideo()) {
+            if (!candidate.isVideo() && candidate.type != Protocol.TYPE_AUDIO) {
                 continue;
             }
-            if (!candidate.isKeyframeOrConfig()) {
+            if (candidate.isDroppableMedia()) {
                 it.remove();
                 queuedBytes -= candidate.payload.length;
                 return true;

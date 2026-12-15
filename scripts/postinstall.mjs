@@ -1,8 +1,14 @@
 #!/usr/bin/env node
-// npm postinstall: make sure the Electron runtime is present and
-// create the app launcher icon. Mirroring uses Phonect's own engine
-// (shipped in the package); adb comes from the user's system.
+// npm postinstall: make sure the Electron runtime is present, fetch
+// the bundled adb (Google's official Platform-Tools adb, pinned +
+// checksum-verified, into vendor/platform-tools) and create the app
+// launcher icon. Mirroring uses Phonect's own engine (shipped in the
+// package). Downloading adb happens HERE, never at app launch, so
+// first open stays instant; if the fetch cannot run, Phonect falls
+// back to a system adb (PATH / Android SDK).
 // Never fails the install: on error it prints how to retry.
+// Opt out of the adb fetch with PHONECT_SKIP_ADB=1; it is also skipped
+// in CI (workflows fetch explicitly with --strict before packaging).
 //
 // Why the Electron check: electron-builder only allows electron in
 // devDependencies, which npm consumers do not install, so for npm the
@@ -115,9 +121,38 @@ function ensureEngineServer() {
   }
 }
 
+function ensureAdb() {
+  if (process.env.PHONECT_SKIP_ADB === '1' || process.env.CI) {
+    console.log('Phonect: skipping bundled adb download ' +
+      '(PHONECT_SKIP_ADB/CI); a system adb will be used if present.');
+    return false;
+  }
+  try {
+    const result = spawnSync(process.execPath,
+      [path.join(root, 'scripts', 'fetch-adb.mjs')],
+      { cwd: root, stdio: 'inherit', timeout: 180000 });
+    if (result.status === 0) {
+      // Unsupported platform/arch also exits 0 (system-adb fallback);
+      // only claim a bundle when the binary is actually there.
+      const exe = process.platform === 'win32' ? 'adb.exe' : 'adb';
+      return fs.existsSync(path.join(root, 'vendor', 'platform-tools', exe));
+    }
+    console.warn('Phonect: bundled adb could not be downloaded now; ' +
+      'Phonect will use a system adb if one is installed.');
+    console.warn('Retry any time with:  npm run fetch-adb');
+  } catch (e) {
+    console.warn('Phonect: bundled adb download skipped (' + e.message +
+      '); a system adb will be used if present.');
+  }
+  return false;
+}
+
 ensureElectron();
 ensureEngineServer();
+const bundledAdb = ensureAdb();
 createLauncher();
 console.log('Phonect: mirroring uses the built-in Phonect engine.');
-console.log('Phonect: make sure adb (Android SDK Platform-Tools) is installed and on your PATH.');
+console.log(bundledAdb
+  ? 'Phonect: adb is bundled - no separate Platform-Tools install needed.'
+  : 'Phonect: using system adb if installed (Android SDK Platform-Tools on your PATH).');
 process.exit(0);

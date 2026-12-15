@@ -11,7 +11,7 @@ const PRESETS = {
     id: 'quality',
     name: 'Quality',
     hint: 'Sharpest picture, more bandwidth',
-    options: { maxSize: 1920, bitRate: 16, maxFps: 60, codec: 'h265', audio: true }
+    options: { maxSize: 1920, bitRate: 16, maxFps: 60, codec: 'h264', audio: true }
   },
   performance: {
     id: 'performance',
@@ -35,6 +35,9 @@ const DEFAULT_OPTIONS = {
   codec: 'h264',
   audio: true,
   audioBitRate: 128,
+  audioVolume: 80,
+  audioMuted: false,
+  clipboardSync: true,
   stayAwake: true,
   turnScreenOff: false,
   alwaysOnTop: false,

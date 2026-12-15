@@ -2,7 +2,7 @@
 
 const PROCESS_START = Date.now(); // cold-start budget clock
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen, clipboard } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Engine } = require('./engine');
@@ -15,6 +15,7 @@ const { dockBounds, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel')
 const { progressSnapshot } = require('../core/progress');
 const { ensureServerJar } = require('../core/server-jar');
 const { runSelfUpdate, friendlyUpdateError } = require('../core/self-update');
+const { ClipboardSyncGuard, recordingFilename, formatDuration } = require('../core/recording');
 
 const REPO = 'shahkam/phonect';
 let win = null;
@@ -25,6 +26,9 @@ let panelDrawerOpen = false;
 let emuWin = null;
 let emuSerial = null;
 let stoppingSession = false;
+const clipboardGuard = new ClipboardSyncGuard();
+let clipboardTimer = null;
+let recording = null; // {path, stream, startedAt, bytes, mime, op}
 
 // --- Start-up log + Linux crash self-heal (see src/core/launch.js) ---
 // Every launch appends to <userData>/logs/phonect.log so a failed start
@@ -344,11 +348,60 @@ async function withProgress(title, detail, kind, fn) {
   try { const r = await fn(op); finishProgress(op, op.canceled ? 'canceled' : 'done', ''); return r; }
   catch (e) { finishProgress(op, 'error', e.message); throw e; }
 }
+function startClipboardWatch() {
+  stopClipboardWatch();
+  clipboardGuard.reset();
+  try { clipboardGuard.last = clipboard.readText(); } catch { /* ignore */ }
+  clipboardTimer = setInterval(() => {
+    if (!ownEngine || !ownEngine.info().running || !readSettings().clipboardSync) return;
+    let text = '';
+    try { text = clipboard.readText(); } catch { return; }
+    if (text && clipboardGuard.shouldSendToDevice(text)) {
+      ownEngine.control({ kind: 'clipboard', text });
+      logLine('clipboard synced to phone');
+    }
+  }, 700);
+}
+function stopClipboardWatch() {
+  if (clipboardTimer) clearInterval(clipboardTimer);
+  clipboardTimer = null;
+}
+async function finishRecording(message) {
+  if (!recording) return { ok: true, recording: false };
+  const rec = recording; recording = null;
+  await new Promise((resolve) => rec.stream.end(resolve));
+  const duration = formatDuration(Date.now() - rec.startedAt);
+  if (rec.op) finishProgress(rec.op, 'done', `Saved ${rec.path} (${duration})`);
+  logLine(`recording saved ${rec.path} bytes=${rec.bytes} duration=${duration}`);
+  if (win && !win.isDestroyed()) win.webContents.send('session:event', { type: 'log', line: `Recording saved: ${rec.path} (${duration})` });
+  shell.showItemInFolder(rec.path);
+  return { ok: true, recording: false, path: rec.path, bytes: rec.bytes, duration, message };
+}
+async function startRecording(requestedPath) {
+  if (recording) return { ok: false, error: 'Recording already running.' };
+  if (!emuWin || emuWin.isDestroyed()) return { ok: false, error: 'Start mirroring first.' };
+  let filePath = requestedPath || readSettings().recordPath || '';
+  if (!filePath) {
+    const picked = await dialog.showSaveDialog(win, {
+      title: 'Record session to',
+      defaultPath: path.join(app.getPath('videos'), recordingFilename(new Date(), 'video/webm')),
+      filters: [{ name: 'WebM video', extensions: ['webm'] }, { name: 'MP4 video', extensions: ['mp4'] }]
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+    filePath = picked.filePath;
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const op = startProgress('Recording session', filePath, 'record');
+  recording = { path: filePath, stream: fs.createWriteStream(filePath), startedAt: Date.now(), bytes: 0, mime: '', op };
+  emuWin.webContents.send('record:start', { path: filePath });
+  updateProgress(op, { percent: null, detail: 'Recording… 00:00' });
+  return { ok: true, recording: true, path: filePath };
+}
 function registerIpc() {
   const send = (data) => {
     // Video frames/hello go ONLY to the emulator window; the main
     // window receives status/log/error/closed, never video.
-    if (data && (data.type === 'own-frame' || data.type === 'own-hello')) {
+    if (data && (data.type === 'own-frame' || data.type === 'own-hello' || data.type === 'own-audio')) {
       if (data.type === 'own-hello') resizeEmulatorForStream(data.width, data.height);
       if (emuWin && !emuWin.isDestroyed()) emuWin.webContents.send('session:event', data);
       if (data.type === 'own-hello' && win && !win.isDestroyed()) {
@@ -356,7 +409,14 @@ function registerIpc() {
       }
       return;
     }
-    if (data && (data.type === 'closed' || data.type === 'error')) { closeEmulator(); closePanel(); }
+    if (data && data.type === 'own-clipboard') {
+      if (readSettings().clipboardSync && clipboardGuard.shouldApplyFromDevice(data.text)) {
+        clipboard.writeText(data.text);
+        if (win && !win.isDestroyed()) win.webContents.send('session:event', { type: 'log', line: 'Clipboard synced from phone' });
+      }
+      return;
+    }
+    if (data && (data.type === 'closed' || data.type === 'error')) { stopClipboardWatch(); closeEmulator(); closePanel(); }
     if (emuWin && !emuWin.isDestroyed() && data && data.type === 'status') {
       emuWin.webContents.send('session:event', data);
     }
@@ -405,7 +465,7 @@ function registerIpc() {
       }
       return ownEngine.start(serial, options, send, jar.path);
     });
-    if (res.ok) { openPanel(serial); return { ...res, emulatorWindow: true }; }
+    if (res.ok) { openPanel(serial); startClipboardWatch(); if (options && options.record) await startRecording(options.recordPath); return { ...res, emulatorWindow: true }; }
     closeEmulator(); closePanel();
     const message = `Phonect engine could not start: ${res.error}. ` +
       'Check the phone connection and USB debugging, then try again. Details are in the session log.';
@@ -415,6 +475,10 @@ function registerIpc() {
   });
   ipcMain.handle('session:stop', async () => {
     stoppingSession = true;
+    stopClipboardWatch();
+    if (recording && emuWin && !emuWin.isDestroyed()) emuWin.webContents.send('record:stop');
+    await new Promise((r) => setTimeout(r, recording ? 600 : 0));
+    await finishRecording();
     closeEmulator(); closePanel();
     const res = ownEngine ? await ownEngine.stop() : { ok: true };
     stoppingSession = false;
@@ -426,6 +490,43 @@ function registerIpc() {
   });
   ipcMain.handle('session:info', () => (ownEngine ? ownEngine.info() : { running: false }));
   ipcMain.handle('own:control', (_e, msg) => (ownEngine ? ownEngine.control(msg) : { ok: false, error: 'No Phonect engine session.' }));
+  ipcMain.handle('record:start', (_e, requestedPath) => startRecording(requestedPath));
+  ipcMain.handle('record:stop', async () => {
+    if (emuWin && !emuWin.isDestroyed()) emuWin.webContents.send('record:stop');
+    await new Promise((r) => setTimeout(r, recording ? 600 : 0));
+    return finishRecording();
+  });
+  ipcMain.handle('record:status', () => recording
+    ? { ok: true, recording: true, path: recording.path, bytes: recording.bytes, duration: formatDuration(Date.now() - recording.startedAt) }
+    : { ok: true, recording: false });
+  ipcMain.on('record:chunk', (_e, chunk) => {
+    if (!recording || !chunk) return;
+    const buf = Buffer.from(chunk);
+    recording.bytes += buf.length;
+    recording.stream.write(buf);
+    if (recording.op) updateProgress(recording.op, { percent: null,
+      detail: `Recording… ${formatDuration(Date.now() - recording.startedAt)} · ${(recording.bytes / 1048576).toFixed(1)} MB` });
+  });
+  ipcMain.on('record:started', (_e, info) => {
+    if (recording && info) { recording.mime = info.mime || ''; logLine(`recording started mime=${recording.mime}`); }
+  });
+  ipcMain.on('record:error', (_e, message) => {
+    logLine(`recording error: ${message}`);
+    if (win && !win.isDestroyed()) win.webContents.send('session:event', { type: 'log', line: `Recording error: ${message}` });
+    finishRecording();
+  });
+  ipcMain.handle('audio:control', (_e, patch) => {
+    const settings = writeSettings({ ...readSettings(), ...(patch || {}) });
+    if (emuWin && !emuWin.isDestroyed()) emuWin.webContents.send('audio:control', {
+      volume: settings.audioVolume, muted: settings.audioMuted });
+    return { ok: true, volume: settings.audioVolume, muted: settings.audioMuted };
+  });
+  ipcMain.handle('clipboard:sync-now', () => {
+    const text = clipboard.readText();
+    if (!text) return { ok: false, error: 'Host clipboard is empty.' };
+    clipboardGuard.last = text;
+    return ownEngine ? ownEngine.control({ kind: 'clipboard', text }) : { ok: false, error: 'No session.' };
+  });
   ipcMain.handle('device:key', (_e, serial, name) => engine.key(serial, name));
   ipcMain.handle('device:text', (_e, serial, text) => engine.sendText(serial, text));
   ipcMain.handle('device:url', (_e, serial, url) => engine.openUrl(serial, url));
@@ -514,8 +615,8 @@ function registerIpc() {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const { canceled, filePath } = await dialog.showSaveDialog(win, {
       title: 'Record session to',
-      defaultPath: path.join(app.getPath('videos'), `phonect-${stamp}.mp4`),
-      filters: [{ name: 'MP4 video', extensions: ['mp4'] }, { name: 'Matroska video', extensions: ['mkv'] }]
+      defaultPath: path.join(app.getPath('videos'), `phonect-${stamp}.webm`),
+      filters: [{ name: 'WebM video', extensions: ['webm'] }, { name: 'MP4 video', extensions: ['mp4'] }]
     });
     return { ok: !canceled && Boolean(filePath), path: filePath || '' };
   });

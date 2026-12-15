@@ -45,8 +45,7 @@ What the npm package contains: the Electron app (`src/`), the
 (host code plus the device server jar, embedded as
 `engine-src/dist/phonect-server.jar.b64` and materialized on install —
 no engine download), and a `postinstall` script that verifies the
-Electron runtime and creates the app icon. Users need system adb
-(Android SDK Platform-Tools) on their PATH. `prepublishOnly` refuses
+Electron runtime, fetches pinned checksum-verified bundled adb, and creates the app icon. System adb is only a fallback. `prepublishOnly` refuses
 to publish if the shipped jar does not byte-match the committed `.b64`,
 so a stale jar can never be published.
 (Electron sits in `optionalDependencies`: npm installs it by default for

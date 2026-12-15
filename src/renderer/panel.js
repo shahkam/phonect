@@ -103,11 +103,28 @@ const TOOLS = [
   } },
   { id: 'power', icon: 'power', tip: 'Power', run: () => act('Power', () => api.key(serial, 'power')) },
   'sep',
-  { id: 'volUp', icon: 'volUp', tip: 'Volume up', run: () => runTool('Volume up', 'volumeUp') },
-  { id: 'volDown', icon: 'volDown', tip: 'Volume down', run: () => runTool('Volume down', 'volumeDown') },
-  { id: 'mute', icon: 'mute', tip: 'Mute', run: async (btn) => {
-      emuState.muted = !emuState.muted; btn.classList.toggle('on', emuState.muted);
-      await runTool(emuState.muted ? 'Muted' : 'Unmuted', 'mute');
+  { id: 'volUp', icon: 'volUp', tip: 'Phone volume up', run: () => runTool('Phone volume up', 'volumeUp') },
+  { id: 'volDown', icon: 'volDown', tip: 'Phone volume down', run: () => runTool('Phone volume down', 'volumeDown') },
+  { id: 'audio', icon: 'mute', tip: 'Desktop audio volume / mute', run: async () => {
+      await loadSettings();
+      const drawer = openDrawer(`<h4>Phone audio on desktop</h4>
+        <input id="emuAudioVol" type="range" min="0" max="100" value="${settings ? settings.audioVolume ?? 80 : 80}">
+        <button id="emuAudioMute" type="button">${settings && settings.audioMuted ? 'Unmute' : 'Mute'}</button>
+        <button id="emuAudioClose" type="button">Done</button>
+        <p class="note">Audio is captured on the phone (REMOTE_SUBMIX). Some OEM builds block it; Phonect logs that honestly and video continues.</p>`);
+      drawer.querySelector('#emuAudioVol').addEventListener('input', async (e) => {
+        const volume = Number(e.target.value);
+        if (!demo && api.audioControl) await api.audioControl({ audioVolume: volume, audioMuted: false });
+        status(`Desktop audio ${volume}%`);
+      });
+      drawer.querySelector('#emuAudioMute').addEventListener('click', async (e) => {
+        await loadSettings();
+        const muted = !(settings && settings.audioMuted);
+        if (!demo && api.audioControl) await api.audioControl({ audioMuted: muted });
+        e.target.textContent = muted ? 'Unmute' : 'Mute';
+        status(muted ? 'Desktop audio muted' : 'Desktop audio on');
+      });
+      drawer.querySelector('#emuAudioClose').addEventListener('click', closeDrawer);
   } },
   { id: 'brightness', icon: 'sun', tip: 'Brightness', run: () => {
       const drawer = openDrawer(`<h4>Brightness</h4>
@@ -155,12 +172,20 @@ const TOOLS = [
   } },
   'sep',
   { id: 'shot', icon: 'camera', tip: 'Screenshot', run: () => act('Screenshot', () => api.screenshot(serial)) },
-  { id: 'record', icon: 'record', tip: 'Record session', run: async (btn) => {
-      await loadSettings();
-      const on = !(settings && settings.record);
-      btn.classList.toggle('on', on);
-      await saveSettings({ record: on });
-      status(on ? 'Recording on — starts with the session' : 'Recording off');
+  { id: 'record', icon: 'record', tip: 'Record session (start/stop)', run: async (btn) => {
+      if (demo) { btn.classList.toggle('on'); status('Recording (demo)'); return; }
+      const current = api.recordStatus ? await api.recordStatus() : { recording: false };
+      if (current.recording) {
+        const res = await api.recordStop();
+        btn.classList.remove('on');
+        status(res.ok ? `Recording saved ${res.duration || ''}` : 'Recording stop failed', !res.ok);
+      } else {
+        await loadSettings();
+        const res = await api.recordStart(settings && settings.recordPath ? settings.recordPath : '');
+        if (res.canceled) return;
+        btn.classList.toggle('on', Boolean(res.ok));
+        status(res.ok ? 'Recording… tap again to stop' : (res.error || 'Recording failed'), !res.ok);
+      }
   } },
   { id: 'fullscreen', icon: 'full', tip: 'Fullscreen window', run: async (btn) => {
       if (demo) { status('Fullscreen (demo)'); return; }
@@ -186,13 +211,26 @@ const TOOLS = [
       status(`Preset: ${preset.name} (applies to next session)`);
   } },
   'sep',
-  { id: 'clip', icon: 'clip', tip: 'Send clipboard text', run: async () => {
-      let text = '';
-      try { text = await navigator.clipboard.readText(); } catch { /* clipboard blocked */ }
-      if (!text) { status('Clipboard is empty or blocked', true); return; }
-      if (demo) { status('Clipboard sent (demo)'); return; }
-      const res = await api.sendText(serial, text);
-      status(res.ok ? 'Clipboard text typed on phone' : (res.error || 'Failed'), !res.ok);
+  { id: 'clip', icon: 'clip', tip: 'Clipboard sync', run: async () => {
+      await loadSettings();
+      const drawer = openDrawer(`<h4>Clipboard sync</h4>
+        <button class="primary" id="emuClipToggle" type="button">${settings && settings.clipboardSync === false ? 'Enable sync' : 'Disable sync'}</button>
+        <button id="emuClipNow" type="button">Send desktop clipboard now</button>
+        <button id="emuClipClose" type="button">Close</button>
+        <p class="note">Text copied on either side syncs to the other while mirroring. Loop protection prevents echo.</p>`);
+      drawer.querySelector('#emuClipToggle').addEventListener('click', async (e) => {
+        await loadSettings();
+        const on = settings && settings.clipboardSync === false;
+        await saveSettings({ clipboardSync: on });
+        e.target.textContent = on ? 'Disable sync' : 'Enable sync';
+        status(`Clipboard sync ${on ? 'on' : 'off'} (applies immediately)`);
+      });
+      drawer.querySelector('#emuClipNow').addEventListener('click', async () => {
+        if (demo) { status('Clipboard sent (demo)'); return; }
+        const res = api.clipboardSyncNow ? await api.clipboardSyncNow() : { ok: false, error: 'Unavailable' };
+        status(res.ok ? 'Clipboard sent to phone' : (res.error || 'Failed'), !res.ok);
+      });
+      drawer.querySelector('#emuClipClose').addEventListener('click', closeDrawer);
   } },
   { id: 'folder', icon: 'folder', tip: 'Send files', run: () => act('Send files', () => api.pushFiles(serial)) },
   { id: 'apk', icon: 'apk', tip: 'Install APK', run: () => act('Install APK', () => api.installApk(serial)) },

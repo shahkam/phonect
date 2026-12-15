@@ -49,12 +49,15 @@ const TYPE = Object.freeze({
   VIDEO: 1,
   LOG: 2,
   PONG: 3,
+  AUDIO: 4,
+  CLIPBOARD: 5,
   // Host -> server
   TOUCH: 16,
   KEY: 17,
   TEXT: 18,
   SCROLL: 19,
   PING: 20,
+  SET_CLIPBOARD: 21,
 });
 
 // VIDEO frame flags.
@@ -74,6 +77,11 @@ const KEY_ACTION = Object.freeze({
   DOWN: 0,
   UP: 1,
 });
+
+// AUDIO payload: sampleRate(u32) channels(u8) bitsPerSample(u8)
+// reserved(u16), then interleaved little-endian PCM samples.
+const AUDIO_HEADER_SIZE = 8;
+const MAX_CLIPBOARD_BYTES = 256 * 1024;
 
 class ProtocolError extends Error {
   constructor(message) {
@@ -330,6 +338,33 @@ function scrollPacket(...args) {
   return encodePacket(TYPE.SCROLL, 0, o.ptsMicros ?? 0, payload);
 }
 
+function clipboardPacket(text, ptsMicros = 0) {
+  if (typeof text !== 'string') throw new TypeError(`clipboard text must be a string, got ${typeof text}`);
+  const payload = Buffer.from(text, 'utf8');
+  if (payload.length > MAX_CLIPBOARD_BYTES) throw new ProtocolError('clipboard text exceeds 256 KiB cap');
+  return encodePacket(TYPE.SET_CLIPBOARD, 0, ptsMicros, payload);
+}
+
+function parseAudio(payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+  if (buf.length < AUDIO_HEADER_SIZE) throw new ProtocolError('short AUDIO payload');
+  const sampleRate = buf.readUInt32BE(0);
+  const channels = buf[4];
+  const bitsPerSample = buf[5];
+  if (!sampleRate || channels < 1 || channels > 2 || bitsPerSample !== 16) {
+    throw new ProtocolError(`unsupported AUDIO format ${sampleRate}Hz/${channels}ch/${bitsPerSample}bit`);
+  }
+  const pcm = buf.subarray(AUDIO_HEADER_SIZE);
+  if (pcm.length % (channels * 2) !== 0) throw new ProtocolError('AUDIO PCM is not frame aligned');
+  return { sampleRate, channels, bitsPerSample, pcm: Buffer.from(pcm) };
+}
+
+function parseClipboard(payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+  if (buf.length > MAX_CLIPBOARD_BYTES) throw new ProtocolError('clipboard payload exceeds 256 KiB cap');
+  return buf.toString('utf8');
+}
+
 /**
  * PING with an empty payload. The ptsMicros field carries the send
  * timestamp so a PONG that echoes it yields a round-trip time; it
@@ -395,5 +430,10 @@ module.exports = {
   textPacket,
   scrollPacket,
   pingPacket,
+  clipboardPacket,
+  parseAudio,
+  parseClipboard,
+  AUDIO_HEADER_SIZE,
+  MAX_CLIPBOARD_BYTES,
   parseHello,
 };

@@ -49,6 +49,8 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
     private volatile int pipelineAttempts;
     private Thread writerThread;
     private Thread supervisorThread;
+    private AudioCapture audioCapture;
+    private ClipboardSync clipboardSync;
 
     ClientSession(LocalSocket socket, Options options) {
         this.socket = socket;
@@ -84,6 +86,31 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
             ServerLog.log("display " + display);
             synchronized (pipelineLock) {
                 startPipelineLocked(display);
+            }
+
+            if (options.audio) {
+                audioCapture = new AudioCapture(new AudioCapture.Listener() {
+                    @Override public void onAudio(byte[] payload, long ptsMicros) {
+                        if (running.get()) {
+                            outbound.offer(new Protocol.Packet(
+                                    Protocol.TYPE_AUDIO, 0, ptsMicros, payload));
+                        }
+                    }
+                });
+                audioCapture.start();
+            } else {
+                ServerLog.log("audio disabled by host option");
+            }
+            if (options.clipboard) {
+                clipboardSync = new ClipboardSync(new ClipboardSync.Listener() {
+                    @Override public void onClipboard(String text) {
+                        if (running.get()) {
+                            outbound.offer(new Protocol.Packet(Protocol.TYPE_CLIPBOARD,
+                                    0, 0, text.getBytes(Protocol.UTF_8)));
+                        }
+                    }
+                });
+                clipboardSync.start();
             }
 
             supervisorThread = startDaemon("phonect-supervisor", new Runnable() {
@@ -163,6 +190,11 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
                 break;
             case Protocol.TYPE_PING:
                 outbound.offer(Protocol.pong(packet.ptsMicros));
+                break;
+            case Protocol.TYPE_SET_CLIPBOARD:
+                if (clipboardSync != null) {
+                    clipboardSync.setFromHost(new String(payload, Protocol.UTF_8));
+                }
                 break;
             default:
                 ServerLog.log("ignoring unknown host message type " + packet.type);
@@ -353,6 +385,8 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
 
     private void shutdown() {
         running.set(false);
+        if (audioCapture != null) audioCapture.stop();
+        if (clipboardSync != null) clipboardSync.stop();
         ServerLog.clearSink(this);
         injector.cancelTouch();
         synchronized (pipelineLock) {

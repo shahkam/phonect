@@ -277,7 +277,7 @@ test('start: stale-forward cleanup, push, reverse tunnel, spawn, connect; events
     `CLASSPATH=${EXPECTED_REMOTE_JAR}`,
     'app_process', '/', SERVER_MAIN_CLASS,
     `socket=${reverseMatch[1]}`, 'tunnelForward=false',
-    'maxSize=1600', 'bitRate=6000000', 'fps=30',
+    'maxSize=1600', 'bitRate=6000000', 'fps=30', 'audio=true', 'clipboard=true',
   ]);
   assert.equal(h.sockets.length, 1);
   assert.equal(h.sockets[0].host, '127.0.0.1');
