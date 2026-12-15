@@ -36,6 +36,7 @@ final class InputInjector {
     static final int ACTION_CANCEL = 3;
 
     private static final int INJECT_MODE_ASYNC = 0;
+    private static final int INJECT_MODE_WAIT_FOR_FINISH = 2;
     private static final int VIRTUAL_DEVICE_ID = -1;
 
     private static final class Pointer {
@@ -330,32 +331,80 @@ final class InputInjector {
         if (pendingPaste.length() == 0) {
             return 0;
         }
-        // Order matters: keys queued before this paste must land first.
         flushKeys(pendingKeys);
         final String chunk = pendingPaste.toString();
         pendingPaste.setLength(0);
+        int chars = chunk.codePointCount(0, chunk.length());
         ClipboardSync clip = clipboard;
-        boolean pasted = clip != null && clip.pasteText(chunk, new Runnable() {
-            @Override public void run() {
-                long now = SystemClock.uptimeMillis();
-                inject(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
-                        KeyEvent.KEYCODE_PASTE, 0, 0, VIRTUAL_DEVICE_ID, 0, 0,
-                        InputDevice.SOURCE_KEYBOARD));
-                inject(new KeyEvent(now, now, KeyEvent.ACTION_UP,
-                        KeyEvent.KEYCODE_PASTE, 0, 0, VIRTUAL_DEVICE_ID, 0, 0,
-                        InputDevice.SOURCE_KEYBOARD));
-            }
-        });
-        if (!pasted) {
-            return chunk.codePointCount(0, chunk.length());
+        int result = clip == null ? ClipboardSync.PASTE_UNAVAILABLE
+                : clip.pasteText(chunk, new ClipboardSync.PasteAction() {
+                    @Override public boolean paste() {
+                        return injectCtrlV();
+                    }
+                });
+        if (result == ClipboardSync.PASTE_OK) {
+            diag("unicode chunk (" + chars + " chars) via verified clipboard + Ctrl+V");
+            return 0;
         }
+        // Clipboard write blocked/unverifiable (MIUI) or unavailable:
+        // ACTION_MULTIPLE unicode string event -- no clipboard involved.
+        boolean accepted = injectUnicodeText(chunk);
+        diag("unicode chunk (" + chars + " chars) clipboard result=" + result
+                + ", ACTION_MULTIPLE fallback "
+                + (accepted ? "accepted" : "REFUSED"));
+        return accepted ? 0 : chars;
+    }
+
+    /**
+     * Ctrl+V as a real chord (Ctrl down, V with ctrl meta, Ctrl up),
+     * wait-for-finish so the target has read the clip before the
+     * caller restores it. KEYCODE_PASTE alone is ignored by some
+     * MIUI/HyperOS builds/apps, which is why it is only the fallback
+     * when the chord injection itself is refused.
+     */
+    private boolean injectCtrlV() {
         long now = SystemClock.uptimeMillis();
-        if (now - lastPasteLogMs >= 10000L) {
-            lastPasteLogMs = now;
-            ServerLog.log("unicode text input via clipboard paste ("
-                    + chunk.codePointCount(0, chunk.length()) + " character(s))");
+        int meta = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        boolean ok = inject(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_CTRL_LEFT, 0, meta, VIRTUAL_DEVICE_ID, 0, 0,
+                InputDevice.SOURCE_KEYBOARD), INJECT_MODE_WAIT_FOR_FINISH);
+        ok = inject(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_V, 0, meta, VIRTUAL_DEVICE_ID, 0, 0,
+                InputDevice.SOURCE_KEYBOARD), INJECT_MODE_WAIT_FOR_FINISH) && ok;
+        ok = inject(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_V, 0, meta, VIRTUAL_DEVICE_ID, 0, 0,
+                InputDevice.SOURCE_KEYBOARD), INJECT_MODE_WAIT_FOR_FINISH) && ok;
+        ok = inject(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_CTRL_LEFT, 0, 0, VIRTUAL_DEVICE_ID, 0, 0,
+                InputDevice.SOURCE_KEYBOARD), INJECT_MODE_WAIT_FOR_FINISH) && ok;
+        if (!ok) {
+            diag("Ctrl+V injection refused; trying KEYCODE_PASTE");
+            long t = SystemClock.uptimeMillis();
+            ok = inject(new KeyEvent(t, t, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_PASTE, 0, 0, VIRTUAL_DEVICE_ID, 0, 0,
+                    InputDevice.SOURCE_KEYBOARD), INJECT_MODE_WAIT_FOR_FINISH);
+            ok = inject(new KeyEvent(t, t, KeyEvent.ACTION_UP,
+                    KeyEvent.KEYCODE_PASTE, 0, 0, VIRTUAL_DEVICE_ID, 0, 0,
+                    InputDevice.SOURCE_KEYBOARD), INJECT_MODE_WAIT_FOR_FINISH) && ok;
         }
-        return 0;
+        return ok;
+    }
+
+    /** Unicode string as one ACTION_MULTIPLE / KEYCODE_UNKNOWN event. */
+    private boolean injectUnicodeText(String chunk) {
+        long now = SystemClock.uptimeMillis();
+        KeyEvent event = new KeyEvent(now, chunk,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0);
+        event.setSource(InputDevice.SOURCE_KEYBOARD);
+        return inject(event, INJECT_MODE_WAIT_FOR_FINISH);
+    }
+
+    private void diag(String message) {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastPasteLogMs >= 2000L) {
+            lastPasteLogMs = now;
+            ServerLog.log("[text-diag] " + message);
+        }
     }
 
     private static int specialKeyCode(char c) {
@@ -376,21 +425,28 @@ final class InputInjector {
     // Injection plumbing
     // ------------------------------------------------------------------
 
-    private void inject(InputEvent event) {
+    private boolean inject(InputEvent event) {
+        return inject(event, INJECT_MODE_ASYNC);
+    }
+
+    private boolean inject(InputEvent event, int mode) {
         setDisplayId(event);
         try {
             Method method = injectMethod();
             Object result = method.invoke(inputManager, event,
-                    Integer.valueOf(INJECT_MODE_ASYNC));
+                    Integer.valueOf(mode));
             if (result instanceof Boolean && !((Boolean) result).booleanValue()) {
                 ServerLog.log("input injection refused for " + event.getClass().getSimpleName());
+                return false;
             }
+            return true;
         } catch (Throwable error) {
             // Drop the cached service handle; the next event re-resolves it,
             // which recovers from the input service restarting underneath us.
             inputManager = null;
             injectMethod = null;
             ServerLog.log("input injection failed: " + ServerLog.describe(error));
+            return false;
         }
     }
 

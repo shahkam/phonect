@@ -1,12 +1,13 @@
 package com.phonect.engine.server;
 
 import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.ContextWrapper;
-import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Process;
+
+import java.lang.reflect.Method;
 
 /**
  * Two-way text clipboard sync, plus the clipboard half of Unicode text
@@ -30,13 +31,27 @@ final class ClipboardSync {
     // the paste key lands, and the target app a beat to read it before
     // the previous clip is restored. Injection is asynchronous, so
     // restoring immediately could paste the old value instead.
-    private static final long PASTE_SETTLE_MS = 40L;
-    private static final long PASTE_READ_MS = 140L;
+    private static final long PASTE_SETTLE_MS = 80L;
+    // MIUI/HyperOS dispatch of an injected paste can lag well past the
+    // old 140 ms; restoring before the target reads the clip pastes the
+    // previous value (or nothing). The paste keys themselves are now
+    // injected wait-for-finish, and this is the extra margin.
+    private static final long PASTE_READ_MS = 350L;
+
+    /** pasteText outcomes, so the caller can pick a fallback strategy. */
+    static final int PASTE_OK = 0;           // clip verified, paste sent
+    static final int PASTE_CLIP_BLOCKED = 1; // set threw / read-back mismatch
+    static final int PASTE_UNAVAILABLE = 2;  // no clipboard manager
+
+    interface PasteAction {
+        /** @return true when the paste key injection was accepted */
+        boolean paste();
+    }
 
     private final Listener listener;
-    private ClipboardManager manager;
+    private Object clipboardService; // android.content.IClipboard (hidden)
+    private static final String SHELL_PACKAGE = "com.android.shell";
     private HandlerThread thread;
-    private ClipboardManager.OnPrimaryClipChangedListener changeListener;
     private volatile String lastValue;
     private volatile boolean running;
 
@@ -47,27 +62,24 @@ final class ClipboardSync {
     synchronized void start() {
         if (running) return;
         try {
-            ClipboardManager resolved = ensureManager();
+            ensureService();
             thread = new HandlerThread("phonect-clipboard");
             thread.start();
-            Handler handler = new Handler(thread.getLooper());
-            changeListener = new ClipboardManager.OnPrimaryClipChangedListener() {
-                @Override public void onPrimaryClipChanged() { publishCurrent(); }
-            };
-            // ClipboardManager in app_process may bind listener to the
-            // calling thread's looper; register on our handler thread.
+            final Handler handler = new Handler(thread.getLooper());
+            running = true;
+            // Poll instead of OnPrimaryClipChangedListener: registering a
+            // listener through ClipboardManager validates the context
+            // package ("android") against shell uid 2000 and throws
+            // SecurityException on Android 15/MIUI. Polling the service
+            // directly as com.android.shell avoids that entirely.
             handler.post(new Runnable() {
                 @Override public void run() {
-                    try {
-                        resolved.addPrimaryClipChangedListener(changeListener);
-                        publishCurrent();
-                        ServerLog.log("clipboard sync started");
-                    } catch (Throwable error) {
-                        ServerLog.log("clipboard sync unavailable: " + ServerLog.describe(error));
-                    }
+                    if (!running) return;
+                    publishCurrent();
+                    handler.postDelayed(this, 1000L);
                 }
             });
-            running = true;
+            ServerLog.log("clipboard sync started (IClipboard as " + SHELL_PACKAGE + ")");
         } catch (Throwable error) {
             ServerLog.log("clipboard sync unavailable: " + ServerLog.describe(error)
                     + " (mirroring continues)");
@@ -77,17 +89,10 @@ final class ClipboardSync {
 
     synchronized void stop() {
         running = false;
-        if (manager != null && changeListener != null) {
-            try { manager.removePrimaryClipChangedListener(changeListener); }
-            catch (Throwable ignored) { }
-        }
-        changeListener = null;
         if (thread != null) {
             try { thread.quitSafely(); } catch (Throwable ignored) { }
             thread = null;
         }
-        // Keep the manager: Unicode paste may still be requested while
-        // the session winds down, and re-resolving is cheap anyway.
     }
 
     void setFromHost(String text) {
@@ -97,11 +102,9 @@ final class ClipboardSync {
             return;
         }
         try {
-            ClipboardManager resolved = ensureManager();
-            // Suppress the echo before setting: the change listener can
-            // fire on another thread as soon as the clip lands.
+            ensureService();
             lastValue = text;
-            resolved.setPrimaryClip(ClipData.newPlainText("Phonect", text));
+            setClip(ClipData.newPlainText("Phonect", text));
         } catch (Throwable error) {
             ServerLog.log("setting phone clipboard failed: " + ServerLog.describe(error));
         }
@@ -120,54 +123,88 @@ final class ClipboardSync {
      *
      * @return true when the clip was set and the paste key was sent
      */
-    synchronized boolean pasteText(String text, Runnable pasteAction) {
-        if (text == null || text.length() == 0 || pasteAction == null) return false;
-        ClipboardManager resolved;
+    synchronized int pasteText(String text, PasteAction pasteAction) {
+        if (text == null || text.length() == 0 || pasteAction == null) return PASTE_UNAVAILABLE;
         try {
-            resolved = ensureManager();
+            ensureService();
         } catch (Throwable error) {
-            ServerLog.log("unicode paste unavailable: " + ServerLog.describe(error));
-            return false;
+            ServerLog.log("[text-diag] clipboard service unavailable: "
+                    + ServerLog.describe(error));
+            return PASTE_UNAVAILABLE;
         }
         ClipData previous = null;
         boolean hadPrevious = false;
         try {
-            previous = resolved.getPrimaryClip();
+            previous = getClip();
             hadPrevious = previous != null && previous.getItemCount() > 0;
-        } catch (Throwable ignored) {
-            // Reading can be denied on some builds; paste still works,
-            // we just cannot restore what we could not read.
-        }
-        try {
-            lastValue = text;
-            resolved.setPrimaryClip(ClipData.newPlainText("Phonect", text));
         } catch (Throwable error) {
-            ServerLog.log("unicode paste failed setting clipboard: "
+            ServerLog.log("[text-diag] reading previous clip failed: "
                     + ServerLog.describe(error));
-            return false;
         }
-        sleepQuietly(PASTE_SETTLE_MS);
+        // Set, then read back and verify. MIUI/HyperOS can silently
+        // no-op a background/shell clipboard write; without read-back
+        // the paste key then pastes the old clip or nothing and the
+        // failure is invisible. One retry covers a slow service.
+        boolean verified = false;
+        for (int attempt = 1; attempt <= 2 && !verified; attempt++) {
+            try {
+                lastValue = text;
+                setClip(ClipData.newPlainText("Phonect", text));
+            } catch (Throwable error) {
+                ServerLog.log("[text-diag] setPrimaryClip threw (attempt " + attempt
+                        + "): " + ServerLog.describe(error));
+                return PASTE_CLIP_BLOCKED;
+            }
+            sleepQuietly(PASTE_SETTLE_MS);
+            String readBack = null;
+            try {
+                readBack = textOf(getClip());
+            } catch (Throwable error) {
+                ServerLog.log("[text-diag] clip read-back threw: "
+                        + ServerLog.describe(error));
+            }
+            verified = text.equals(readBack);
+            ServerLog.log("[text-diag] clip set attempt " + attempt + ": read-back "
+                    + (verified ? "matches (" + text.length() + " chars)"
+                            : readBack == null ? "null (write blocked or read denied)"
+                            : "MISMATCH, clip holds " + readBack.length() + " chars"));
+        }
+        if (!verified) {
+            // Do not send a paste key: it would paste whatever the clip
+            // actually holds. Caller falls back to unicode key events.
+            restore(previous, hadPrevious);
+            return PASTE_CLIP_BLOCKED;
+        }
+        boolean accepted = false;
         try {
-            pasteAction.run();
+            accepted = pasteAction.paste();
         } finally {
             sleepQuietly(PASTE_READ_MS);
-            restore(resolved, previous, hadPrevious);
+            // Restore only if the clip is still ours; if the user/app
+            // changed it meanwhile, leave theirs alone.
+            String current = null;
+            try { current = textOf(getClip()); }
+            catch (Throwable ignored) { }
+            if (current == null || text.equals(current)) {
+                restore(previous, hadPrevious);
+            } else {
+                ServerLog.log("[text-diag] clip changed during paste; not restoring");
+            }
         }
-        return true;
+        ServerLog.log("[text-diag] paste key injection "
+                + (accepted ? "accepted" : "REFUSED"));
+        return PASTE_OK;
     }
 
-    private void restore(ClipboardManager resolved, ClipData previous, boolean hadPrevious) {
+    private void restore(ClipData previous, boolean hadPrevious) {
         try {
             if (hadPrevious) {
                 String restored = textOf(previous);
                 if (restored != null) lastValue = restored;
-                resolved.setPrimaryClip(previous);
-            } else if (Build.VERSION.SDK_INT >= 28) {
-                lastValue = "";
-                resolved.clearPrimaryClip();
+                setClip(previous);
             } else {
                 lastValue = "";
-                resolved.setPrimaryClip(ClipData.newPlainText("Phonect", ""));
+                clearClip();
             }
         } catch (Throwable ignored) {
             // Best effort: leaving the typed text on the clipboard is
@@ -186,27 +223,95 @@ final class ClipboardSync {
         }
     }
 
-    private ClipboardManager ensureManager() {
-        ClipboardManager existing = manager;
+    /**
+     * Direct IClipboard access as com.android.shell.
+     *
+     * <p>Root cause of "Package android does not belong to 2000":
+     * ContextWrapper.getSystemService() delegates to the base system
+     * context, so ClipboardManager is built with package "android"
+     * while we run as shell uid 2000, and ClipboardService validates
+     * package-vs-uid. MirrorDisplay avoids this by constructing
+     * DisplayManager reflectively with the shell context; here we go
+     * one level lower and call IClipboard with the shell package
+     * explicitly, which is what the service validates.</p>
+     */
+    private Object ensureService() throws Exception {
+        Object existing = clipboardService;
         if (existing != null) return existing;
-        Context context = DisplayProbe.systemContext();
-        if (context == null) throw new IllegalStateException("system context unavailable");
-        Context shellContext = new ContextWrapper(context) {
-            @Override public String getPackageName() { return "com.android.shell"; }
-            @Override public String getOpPackageName() { return "com.android.shell"; }
-        };
-        Object service = shellContext.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (!(service instanceof ClipboardManager)) {
-            throw new IllegalStateException("clipboard service unavailable");
+        Class<?> serviceManager = Class.forName("android.os.ServiceManager");
+        Method getService = serviceManager.getDeclaredMethod("getService", String.class);
+        getService.setAccessible(true);
+        IBinder binder = (IBinder) getService.invoke(null, Context.CLIPBOARD_SERVICE);
+        if (binder == null) throw new IllegalStateException("clipboard binder unavailable");
+        Class<?> stub = Class.forName("android.content.IClipboard$Stub");
+        Method asInterface = stub.getDeclaredMethod("asInterface", IBinder.class);
+        asInterface.setAccessible(true);
+        Object service = asInterface.invoke(null, binder);
+        if (service == null) throw new IllegalStateException("IClipboard unavailable");
+        clipboardService = service;
+        ServerLog.log("[text-diag] IClipboard resolved, calling as " + SHELL_PACKAGE
+                + " uid=" + Process.myUid());
+        return service;
+    }
+
+    private int userId() {
+        // Shell runs as user 0 on the primary user; derive from uid.
+        return Process.myUid() / 100000;
+    }
+
+    /** Invoke an IClipboard method, tolerating signature drift. */
+    private Object callService(String name, Object... leading) throws Exception {
+        Object service = ensureService();
+        for (Method method : service.getClass().getMethods()) {
+            if (!method.getName().equals(name)) continue;
+            Class<?>[] types = method.getParameterTypes();
+            // Fill (leading..., callingPackage, [attributionTag], userId)
+            Object[] args = new Object[types.length];
+            int i = 0;
+            for (Object arg : leading) {
+                if (i < types.length) args[i++] = arg;
+            }
+            boolean ok = true;
+            for (; i < types.length; i++) {
+                if (types[i] == String.class) {
+                    // First string after leading args is callingPackage;
+                    // any later string is attributionTag (null is fine).
+                    args[i] = i == leading.length ? SHELL_PACKAGE : null;
+                } else if (types[i] == int.class) {
+                    args[i] = Integer.valueOf(userId());
+                } else {
+                    ok = false; break;
+                }
+            }
+            if (!ok) continue;
+            method.setAccessible(true);
+            return method.invoke(service, args);
         }
-        manager = (ClipboardManager) service;
-        return manager;
+        throw new NoSuchMethodException(name + " on IClipboard");
+    }
+
+    private void setClip(ClipData clip) throws Exception {
+        callService("setPrimaryClip", clip);
+    }
+
+    private ClipData getClip() throws Exception {
+        Object clip = callService("getPrimaryClip");
+        return clip instanceof ClipData ? (ClipData) clip : null;
+    }
+
+    private void clearClip() {
+        try {
+            callService("clearPrimaryClip");
+        } catch (Throwable error) {
+            try { setClip(ClipData.newPlainText("Phonect", "")); }
+            catch (Throwable ignored) { }
+        }
     }
 
     private void publishCurrent() {
-        if (!running || manager == null) return;
+        if (!running) return;
         try {
-            ClipData clip = manager.getPrimaryClip();
+            ClipData clip = getClip();
             if (clip == null || clip.getItemCount() == 0) return;
             CharSequence value = clip.getItemAt(0).coerceToText(DisplayProbe.systemContext());
             if (value == null) return;

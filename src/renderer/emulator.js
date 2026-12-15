@@ -40,11 +40,23 @@ canvas.addEventListener('wheel', (e) => { e.preventDefault();
   api.ownControl({ kind: 'scroll', ...pos(e), dx: -e.deltaX / 100, dy: -e.deltaY / 100 }); }, { passive: false });
 const KEYS = { Backspace: 67, Enter: 66, Escape: 4, Tab: 61, ArrowUp: 19, ArrowDown: 20,
   ArrowLeft: 21, ArrowRight: 22, Delete: 112, Home: 122, End: 123 };
+let lastComposed = { text: '', at: 0 };
+canvas.addEventListener('compositionend', (e) => {
+  // IME-composed text (some Persian/Arabic layouts compose instead of
+  // emitting plain keydown characters). Dedupe against keydown below.
+  if (e.data) {
+    lastComposed = { text: e.data, at: Date.now() };
+    api.ownControl({ kind: 'text', text: e.data });
+  }
+});
 canvas.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return; // compositionend sends it
   if (KEYS[e.key]) { e.preventDefault();
     api.ownControl({ kind: 'key', keycode: KEYS[e.key], action: 0 });
     api.ownControl({ kind: 'key', keycode: KEYS[e.key], action: 1 });
   } else if ([...e.key].length === 1 && !e.ctrlKey && !e.metaKey) {
+    if (e.key === lastComposed.text && Date.now() - lastComposed.at < 50) return;
+    e.preventDefault();
     // One code point: Persian/Arabic letters and emoji (surrogate
     // pairs, e.key.length === 2) included. The engine pastes
     // characters that have no key mapping.

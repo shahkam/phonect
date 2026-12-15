@@ -3,6 +3,8 @@ package com.phonect.engine.server;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.content.Context;
+import android.content.ContextWrapper;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -60,18 +62,10 @@ final class AudioCapture {
     }
 
     private void captureLoop() {
-        int channelMask = AudioFormat.CHANNEL_IN_STEREO;
-        int encoding = AudioFormat.ENCODING_PCM_16BIT;
-        int minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, channelMask, encoding);
         int chunkBytes = SAMPLE_RATE * CHANNELS * 2 * FRAME_MS / 1000;
-        int bufferBytes = Math.max(minBuffer, chunkBytes * 4);
         AudioRecord created = null;
         try {
-            created = new AudioRecord(MediaRecorder.AudioSource.REMOTE_SUBMIX,
-                    SAMPLE_RATE, channelMask, encoding, bufferBytes);
-            if (created.getState() != AudioRecord.STATE_INITIALIZED) {
-                throw new IllegalStateException("AudioRecord REMOTE_SUBMIX not initialized");
-            }
+            created = openRecord();
             record = created;
             created.startRecording();
             if (created.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
@@ -117,6 +111,94 @@ final class AudioCapture {
             }
             if (record == created) record = null;
         }
+    }
+
+    /**
+     * Open REMOTE_SUBMIX, trying attribution/format variants.
+     *
+     * <p>IllegalState/not-initialized here is usually attribution:
+     * a bare AudioRecord in app_process attributes to package
+     * "android" while running as shell uid 2000, and audio policy
+     * rejects CAPTURE_AUDIO_OUTPUT for that mismatch (same root
+     * cause as the clipboard "Package android does not belong to
+     * 2000"). Builder.setContext with a com.android.shell wrapper
+     * fixes the attribution. Fallbacks: plain constructor, then
+     * 44.1 kHz mono (some OEM mixers reject 48 kHz stereo submix).
+     * Every attempt is logged; no microphone substitution.</p>
+     */
+    private AudioRecord openRecord() {
+        String[] labels = {
+            "REMOTE_SUBMIX 48k stereo, shell-context attribution",
+            "REMOTE_SUBMIX 48k stereo, plain",
+            "REMOTE_SUBMIX 44.1k mono, shell-context attribution",
+        };
+        Throwable last = null;
+        for (int attempt = 0; attempt < labels.length; attempt++) {
+            int rate = attempt == 2 ? 44100 : SAMPLE_RATE;
+            int channels = attempt == 2 ? 1 : CHANNELS;
+            int mask = channels == 1
+                    ? AudioFormat.CHANNEL_IN_MONO : AudioFormat.CHANNEL_IN_STEREO;
+            int minBuffer = AudioRecord.getMinBufferSize(
+                    rate, mask, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuffer <= 0) {
+                ServerLog.log("[audio-diag] " + labels[attempt]
+                        + ": getMinBufferSize=" + minBuffer);
+                continue;
+            }
+            int bufferBytes = Math.max(minBuffer, rate * channels * 2 * FRAME_MS / 1000 * 4);
+            AudioRecord candidate = null;
+            try {
+                if (attempt == 1) {
+                    candidate = new AudioRecord(MediaRecorder.AudioSource.REMOTE_SUBMIX,
+                            rate, mask, AudioFormat.ENCODING_PCM_16BIT, bufferBytes);
+                } else {
+                    AudioRecord.Builder builder = new AudioRecord.Builder()
+                            .setAudioSource(MediaRecorder.AudioSource.REMOTE_SUBMIX)
+                            .setAudioFormat(new AudioFormat.Builder()
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setSampleRate(rate)
+                                    .setChannelMask(mask)
+                                    .build())
+                            .setBufferSizeInBytes(bufferBytes);
+                    Context shell = shellContext();
+                    if (shell != null) builder.setContext(shell);
+                    candidate = builder.build();
+                }
+                if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                    throw new IllegalStateException("state=" + candidate.getState());
+                }
+                ServerLog.log("[audio-diag] opened " + labels[attempt]);
+                if (rate != SAMPLE_RATE || channels != CHANNELS) {
+                    // Payload header is fixed 48k stereo; resampling is
+                    // out of scope, so only accept exact format for now
+                    // and say so rather than sending mislabeled audio.
+                    candidate.release();
+                    throw new IllegalStateException(
+                            "opened but format " + rate + "Hz/" + channels
+                            + "ch != payload 48000Hz/2ch; not using");
+                }
+                return candidate;
+            } catch (Throwable error) {
+                last = error;
+                ServerLog.log("[audio-diag] " + labels[attempt] + " failed: "
+                        + ServerLog.describe(error));
+                if (candidate != null) {
+                    try { candidate.release(); } catch (Throwable ignored) { }
+                }
+            }
+        }
+        throw new IllegalStateException("REMOTE_SUBMIX unavailable on this phone"
+                + (last == null ? "" : ": " + ServerLog.describe(last))
+                + " (CAPTURE_AUDIO_OUTPUT likely denied for shell on this OEM build)");
+    }
+
+    private static Context shellContext() {
+        Context base = DisplayProbe.systemContext();
+        if (base == null) return null;
+        return new ContextWrapper(base) {
+            @Override public String getPackageName() { return "com.android.shell"; }
+            @Override public String getOpPackageName() { return "com.android.shell"; }
+        };
     }
 
     private static boolean isSilent(byte[] pcm, int length) {
