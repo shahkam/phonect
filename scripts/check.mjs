@@ -10,7 +10,7 @@ const required = [
   'package.json', 'README.md', 'LICENSE', 'NOTICE.md',
   'src/main/main.js', 'src/main/preload.js', 'src/main/engine.js',
   'src/renderer/index.html', 'src/renderer/styles.css', 'src/renderer/app.js',
-  'assets/icon.svg', 'docs/INSTALL.md', 'docs/USER_GUIDE.md',
+  'assets/icon.svg', 'bin/phonect.js', 'scripts/postinstall.mjs', 'docs/INSTALL.md', 'docs/USER_GUIDE.md',
   'docs/screenshots/phonect-windows.svg', 'docs/screenshots/phonect-macos.svg',
   'docs/screenshots/phonect-linux.svg', 'package-lock.json',
   '.github/workflows/ci.yml', '.github/workflows/release.yml'
@@ -27,7 +27,7 @@ function walk(dir) {
     return entry.name.endsWith('.js') || entry.name.endsWith('.mjs') ? [full] : [];
   });
 }
-for (const file of [...walk(path.join(root, 'src')), ...walk(path.join(root, 'scripts')), ...walk(path.join(root, 'test'))]) {
+for (const file of [...walk(path.join(root, 'src')), ...walk(path.join(root, 'scripts')), ...walk(path.join(root, 'test')), ...walk(path.join(root, 'bin'))]) {
   try { execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }); }
   catch (err) { console.error(`syntax: ${path.relative(root, file)}\n${err.stderr}`); failed = true; }
 }

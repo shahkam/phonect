@@ -17,7 +17,29 @@ file transfer and recording, over USB or Wi-Fi.
 
 </div>
 
-## Download
+## Install
+
+### With npm (Windows, macOS, Linux)
+
+Requires [Node.js](https://nodejs.org) 18 or newer:
+
+```bash
+npm install -g phonect
+phonect
+```
+
+Or run it without installing:
+
+```bash
+npx phonect
+```
+
+The mirroring engine (scrcpy + adb) is downloaded automatically during
+install. If that download is interrupted, run `phonect --fetch-engine`
+(or just start Phonect — it fetches the engine on first launch).
+`phonect --help` and `phonect --version` work as expected.
+
+### Installer downloads
 
 Grab the latest build from the
 [**Releases page**](https://github.com/shahkam/phonect/releases/latest).
@@ -34,6 +56,15 @@ SHA-256 checksums are attached to every release as `SHA256SUMS-*.txt`.
 
 > First launch on Windows/macOS may show an unsigned-app warning:
 > choose **More info → Run anyway** (Windows) or right-click → **Open** (macOS).
+
+### From source
+
+```bash
+git clone https://github.com/shahkam/phonect.git
+cd phonect
+npm ci            # installs dependencies and fetches the engine
+npm start         # run the app
+```
 
 ## Screenshots
 

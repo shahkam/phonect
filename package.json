@@ -1,5 +1,8 @@
 {
   "author": "Mohammad Reza Hosseini",
+  "bin": {
+    "phonect": "bin/phonect.js"
+  },
   "bugs": {
     "url": "https://github.com/shahkam/phonect/issues"
   },
@@ -102,12 +105,23 @@
   },
   "description": "Mirror and control your Android phone from Windows, macOS and Linux.",
   "devDependencies": {
-    "electron": "^33.2.1",
     "electron-builder": "^25.1.8"
   },
   "engines": {
     "node": ">=18"
   },
+  "files": [
+    "bin",
+    "src",
+    "assets/icon.svg",
+    "assets/icon.png",
+    "scripts/fetch-engine.mjs",
+    "scripts/postinstall.mjs",
+    "engine/.gitkeep",
+    "LICENSE",
+    "NOTICE.md",
+    "README.md"
+  ],
   "homepage": "https://github.com/shahkam/phonect",
   "keywords": [
     "android",
@@ -122,6 +136,13 @@
   "license": "MIT",
   "main": "src/main/main.js",
   "name": "phonect",
+  "optionalDependencies": {
+    "electron": "^33.2.1"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/shahkam/phonect.git"
@@ -135,6 +156,8 @@
     "engine": "node scripts/fetch-engine.mjs",
     "icon": "python3 scripts/make-icon.py",
     "pack": "electron-builder --dir",
+    "postinstall": "node scripts/postinstall.mjs",
+    "prepublishOnly": "npm test && npm run check",
     "shots": "node scripts/make-screenshots.mjs",
     "start": "electron .",
     "test": "node --test \"test/*.test.js\""
