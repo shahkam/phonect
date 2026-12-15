@@ -1,0 +1,11 @@
+node_modules/
+release/
+dist/
+engine/*
+!engine/.gitkeep
+.engine-tmp/
+assets/icon.png
+*.log
+.DS_Store
+Thumbs.db
+docs/screenshots/*.png

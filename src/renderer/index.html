@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+<title>Phonect</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="chrome" class="chrome hidden" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect x="13" y="4" width="22" height="40" rx="6" fill="none" stroke="currentColor" stroke-width="3.4"/><circle cx="24" cy="24" r="5.2" fill="currentColor"/><path d="M24 10v5M24 33v5" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>
+    <div>
+      <h1>Phonect</h1>
+      <p>Your phone, on your desk.</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="engineBadge" class="badge muted">Checking engine…</span>
+    <button id="updateBtn" class="ghost" type="button">Check for updates</button>
+    <button id="githubBtn" class="ghost" type="button">GitHub</button>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- Devices -->
+  <aside class="panel devices">
+    <div class="panel-head">
+      <h2>Devices</h2>
+      <button id="refreshBtn" class="icon-btn" type="button" title="Refresh devices" aria-label="Refresh devices">
+        <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <div id="deviceList" class="device-list"></div>
+    <p id="deviceEmpty" class="empty">No phone yet.<br>Plug in a USB cable with <b>USB debugging</b> enabled, or connect over Wi-Fi below.</p>
+
+    <div class="wifi">
+      <h3>Wi-Fi connect</h3>
+      <label>IP address<input id="wifiHost" type="text" placeholder="192.168.1.42" autocomplete="off" spellcheck="false"></label>
+      <div class="row">
+        <label class="grow">Port<input id="wifiPort" type="number" value="5555" min="1" max="65535"></label>
+        <button id="wifiConnectBtn" class="primary align-end" type="button">Connect</button>
+      </div>
+      <details>
+        <summary>Pair a new phone (Android 11+)</summary>
+        <label>Pairing port<input id="pairPort" type="number" placeholder="37123" min="1" max="65535"></label>
+        <label>6-digit code<input id="pairCode" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="off"></label>
+        <button id="pairBtn" class="secondary wide" type="button">Pair</button>
+        <p class="hint">On the phone: Settings → Developer options → Wireless debugging → Pair device with pairing code.</p>
+      </details>
+      <button id="tcpipBtn" class="secondary wide" type="button">Switch selected USB phone to Wi-Fi</button>
+    </div>
+  </aside>
+
+  <!-- Stage -->
+  <section class="stage">
+    <div class="stage-card">
+      <div class="phone" id="phonePreview" aria-hidden="true">
+        <div class="phone-notch"></div>
+        <div class="phone-screen">
+          <div class="phone-clock" id="phoneClock">09:41</div>
+          <div class="phone-date" id="phoneDate">Tuesday</div>
+          <div class="phone-apps">
+            <span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <div class="phone-status" id="phoneStatus">Waiting for a device</div>
+        </div>
+      </div>
+      <div class="stage-copy">
+        <p class="eyebrow" id="stageEyebrow">Ready when you are</p>
+        <h2 id="stageTitle">Mirror your Android phone</h2>
+        <p id="stageText">Low-latency video, real audio, mouse and keyboard control, clipboard sync and recording — on Windows, macOS and Linux.</p>
+        <div class="session-row">
+          <button id="startBtn" class="primary big" type="button" disabled>Start mirroring</button>
+          <button id="stopBtn" class="danger big hidden" type="button">Stop</button>
+          <span id="sessionTimer" class="timer hidden">00:00</span>
+        </div>
+        <ul class="feature-strip">
+          <li>USB &amp; Wi-Fi</li><li>Up to 120 fps</li><li>H.264 / H.265 / AV1</li><li>Record MP4</li><li>Drag files in</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="quickbar" role="toolbar" aria-label="Phone quick actions">
+      <button data-key="back" type="button">Back</button>
+      <button data-key="home" type="button">Home</button>
+      <button data-key="recents" type="button">Recents</button>
+      <button data-key="volumeDown" type="button">Vol −</button>
+      <button data-key="volumeUp" type="button">Vol +</button>
+      <button data-key="power" type="button">Power</button>
+      <span class="sep"></span>
+      <button id="shotBtn" type="button">Screenshot</button>
+      <button id="pushBtn" type="button">Send files</button>
+      <button id="apkBtn" type="button">Install APK</button>
+    </div>
+
+    <div class="panel log-panel">
+      <div class="panel-head"><h2>Session log</h2><button id="clearLogBtn" class="ghost small" type="button">Clear</button></div>
+      <pre id="log" class="log" aria-live="polite"></pre>
+    </div>
+  </section>
+
+  <!-- Controls -->
+  <aside class="panel controls">
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="quality" type="button">Quality</button>
+      <button class="tab" data-tab="tools" type="button">Tools</button>
+      <button class="tab" data-tab="about" type="button">About</button>
+    </div>
+
+    <section id="tab-quality" class="tab-page">
+      <h3>Preset</h3>
+      <div id="presetGrid" class="preset-grid"></div>
+
+      <label class="slider">Resolution cap <output id="maxSizeOut"></output>
+        <input id="maxSize" type="range" min="480" max="2560" step="160">
+      </label>
+      <label class="slider">Video bitrate <output id="bitRateOut"></output>
+        <input id="bitRate" type="range" min="1" max="32" step="1">
+      </label>
+      <label class="slider">Frame rate cap <output id="maxFpsOut"></output>
+        <input id="maxFps" type="range" min="15" max="120" step="15">
+      </label>
+
+      <label>Video codec
+        <select id="codec">
+          <option value="h264">H.264 — most compatible</option>
+          <option value="h265">H.265 — sharper, less bandwidth</option>
+          <option value="av1">AV1 — newest phones</option>
+        </select>
+      </label>
+      <label>Keyboard
+        <select id="keyboard">
+          <option value="sdk">Standard</option>
+          <option value="uhid">Physical (UHID)</option>
+          <option value="aoa">USB accessory (AOA)</option>
+          <option value="disabled">Disabled</option>
+        </select>
+      </label>
+      <label>Mouse
+        <select id="mouse">
+          <option value="sdk">Standard</option>
+          <option value="uhid">Physical (UHID)</option>
+          <option value="aoa">USB accessory (AOA)</option>
+          <option value="disabled">Disabled</option>
+        </select>
+      </label>
+
+      <div class="toggles">
+        <label class="toggle"><input id="audio" type="checkbox"><span></span>Phone audio</label>
+        <label class="toggle"><input id="stayAwake" type="checkbox"><span></span>Keep phone awake</label>
+        <label class="toggle"><input id="turnScreenOff" type="checkbox"><span></span>Turn phone screen off</label>
+        <label class="toggle"><input id="alwaysOnTop" type="checkbox"><span></span>Window always on top</label>
+        <label class="toggle"><input id="fullscreen" type="checkbox"><span></span>Start fullscreen</label>
+        <label class="toggle"><input id="showTouches" type="checkbox"><span></span>Show touches</label>
+        <label class="toggle"><input id="viewOnly" type="checkbox"><span></span>View only (no control)</label>
+        <label class="toggle"><input id="powerOffOnClose" type="checkbox"><span></span>Power off phone on close</label>
+      </div>
+
+      <div class="record-box">
+        <label class="toggle"><input id="record" type="checkbox"><span></span>Record session</label>
+        <div class="row">
+          <input id="recordPath" class="grow" type="text" placeholder="Choose a file…" readonly>
+          <button id="recordPickBtn" class="secondary" type="button">Browse</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-tools" class="tab-page hidden">
+      <h3>Send to phone</h3>
+      <label>Text<input id="sendText" type="text" placeholder="Type on the phone…"></label>
+      <button id="sendTextBtn" class="secondary wide" type="button">Type it</button>
+      <label>Link<input id="sendUrl" type="url" placeholder="https://example.com"></label>
+      <button id="sendUrlBtn" class="secondary wide" type="button">Open on phone</button>
+
+      <h3>Device</h3>
+      <button id="disconnectBtn" class="secondary wide" type="button">Disconnect Wi-Fi device</button>
+      <div class="row">
+        <button id="rebootBtn" class="secondary grow" type="button">Reboot</button>
+        <button id="recoveryBtn" class="secondary grow" type="button">Recovery</button>
+        <button id="bootloaderBtn" class="secondary grow" type="button">Bootloader</button>
+      </div>
+      <p class="hint">Files you send land in the phone's <b>Download</b> folder. Screenshots are saved where you choose.</p>
+    </section>
+
+    <section id="tab-about" class="tab-page hidden">
+      <h3>About Phonect</h3>
+      <p class="about-text">Phonect is designed and developed by <b>Mohammad Reza Hosseini</b>, a full-stack developer who built this platform independently, end to end.</p>
+      <dl class="about-list">
+        <dt>Version</dt><dd id="aboutVersion">—</dd>
+        <dt>Platform</dt><dd id="aboutPlatform">—</dd>
+        <dt>Engine</dt><dd id="aboutEngine">—</dd>
+        <dt>License</dt><dd>MIT</dd>
+      </dl>
+      <button id="releasesBtn" class="secondary wide" type="button">Downloads &amp; releases</button>
+      <button id="issuesBtn" class="secondary wide" type="button">Report an issue</button>
+      <p class="hint">Mirroring is powered by the open-source scrcpy engine (Apache-2.0) and Android Debug Bridge. See NOTICE.md in the repository.</p>
+    </section>
+  </aside>
+</main>
+
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,143 @@
+{
+  "author": "Mohammad Reza Hosseini",
+  "bugs": {
+    "url": "https://github.com/shahkam/phonect/issues"
+  },
+  "build": {
+    "appId": "com.phonect.app",
+    "copyright": "Copyright © 2026 Mohammad Reza Hosseini",
+    "directories": {
+      "output": "release"
+    },
+    "extraResources": [
+      {
+        "filter": [
+          "**/*",
+          "!.gitkeep"
+        ],
+        "from": "engine",
+        "to": "engine"
+      }
+    ],
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json",
+      "LICENSE",
+      "NOTICE.md"
+    ],
+    "icon": "assets/icon.png",
+    "linux": {
+      "artifactName": "Phonect-${version}-Linux-${arch}.${ext}",
+      "category": "Utility",
+      "description": "Phonect mirrors and controls an Android phone from your desktop over USB or Wi-Fi, with low-latency video, audio, clipboard sync, file transfer and recording.",
+      "maintainer": "Mohammad Reza Hosseini",
+      "synopsis": "Mirror and control your Android phone",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "AppImage"
+        },
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "deb"
+        }
+      ]
+    },
+    "mac": {
+      "artifactName": "Phonect-${version}-macOS-${arch}.${ext}",
+      "category": "public.app-category.utilities",
+      "gatekeeperAssess": false,
+      "hardenedRuntime": false,
+      "identity": null,
+      "target": [
+        {
+          "arch": [
+            "x64",
+            "arm64"
+          ],
+          "target": "dmg"
+        },
+        {
+          "arch": [
+            "x64",
+            "arm64"
+          ],
+          "target": "zip"
+        }
+      ]
+    },
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Phonect-${version}-Windows-${arch}-Setup.${ext}",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "oneClick": false,
+      "shortcutName": "Phonect"
+    },
+    "portable": {
+      "artifactName": "Phonect-${version}-Windows-${arch}-Portable.${ext}"
+    },
+    "productName": "Phonect",
+    "win": {
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "nsis"
+        },
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "portable"
+        }
+      ]
+    }
+  },
+  "description": "Mirror and control your Android phone from Windows, macOS and Linux.",
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "homepage": "https://github.com/shahkam/phonect",
+  "keywords": [
+    "android",
+    "screen-mirroring",
+    "scrcpy",
+    "adb",
+    "remote-control",
+    "windows",
+    "macos",
+    "linux"
+  ],
+  "license": "MIT",
+  "main": "src/main/main.js",
+  "name": "phonect",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shahkam/phonect.git"
+  },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win",
+    "engine": "node scripts/fetch-engine.mjs",
+    "icon": "python3 scripts/make-icon.py",
+    "pack": "electron-builder --dir",
+    "shots": "node scripts/make-screenshots.mjs",
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "version": "1.0.0"
+}
