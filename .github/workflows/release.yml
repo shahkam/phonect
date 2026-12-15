@@ -30,7 +30,7 @@ jobs:
             dist: --win --x64
             target_arch: x64
           - label: macOS Apple Silicon
-            os: macos-14
+            os: macos-latest
             dist: --mac --arm64
             target_arch: arm64
           - label: macOS Intel
@@ -50,24 +50,23 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
-      - name: Fetch mirroring engine
-        env:
-          PHONECT_TARGET_ARCH: ${{ matrix.target_arch }}
-        run: npm run engine
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - name: Build Phonect server jar
-        shell: bash
-        run: sh engine-src/build-server.sh && test -f engine-src/dist/phonect-server.jar
+      - name: Materialize Phonect server jar
+        run: node scripts/prepare-publish.mjs
       - name: Generate icon
         run: python3 scripts/make-icon.py
-      - name: Verify engine bundle
+      - name: Verify engine server jar
         shell: bash
-        run: ls -la engine && test -f engine/ENGINE.txt
+        run: |
+          test -f engine-src/dist/phonect-server.jar
+          node -e "const fs=require('fs');const b=fs.readFileSync('engine-src/dist/phonect-server.jar');if(b[0]!==0x50||b[1]!==0x4b||!b.includes('classes.dex')){console.error('invalid jar');process.exit(1)}console.log('jar OK',b.length)"
       - name: Package
         run: npx electron-builder ${{ matrix.dist }} --publish never
+      - name: Verify packaged engine jar
+        shell: bash
+        run: |
+          jar=$(find release -path '*resources/engine/phonect-server.jar' -o -path '*Resources/engine/phonect-server.jar' | head -n 1)
+          if [ -z "$jar" ]; then echo "::error::jar missing from packaged app"; exit 1; fi
+          echo "packaged jar OK: $jar"
       - name: Keep only this job's architecture
         shell: bash
         run: |
@@ -117,5 +116,16 @@ jobs:
           body: |
             ## Download Phonect
 
-            The mirroring engine is bundled — nothing else to install.
+            | Platform | File |
+            |---|---|
+            | Windows 10/11 (64-bit) | Phonect-*-Windows-x64-Setup.exe or -Portable.exe |
+            | macOS Apple Silicon | Phonect-*-macOS-arm64.dmg |
+            | macOS Intel | Phonect-*-macOS-x64.dmg |
+            | Linux (64-bit) | Phonect-*-Linux-x64.AppImage or .deb |
+
+            Mirroring uses Phonect's own proprietary engine and opens in a separate emulator window with the tools panel beside it.
+            Install adb (Android SDK Platform-Tools) and make sure it is on your PATH.
             Enable USB debugging on the phone, plug it in (or connect over Wi-Fi), and press Start mirroring.
+            First launch on Windows/macOS may show an unsigned-app warning: More info, Run anyway (Windows) or right-click, Open (macOS).
+            SHA-256 checksums are attached as SHA256SUMS-*.txt.
+            Developed independently by Mohammad Reza Hosseini, full-stack developer.
