@@ -81,6 +81,9 @@ final class UhidKeyboard {
     private boolean layoutReady;
     private boolean failed;
     private String failureReason = "";
+    private long nextRetryMs;
+    private boolean layoutsLogged;
+    private static final long RETRY_AFTER_MS = 60000L;
 
     private static Map<Character, int[]> buildPersianMap() {
         Map<Character, int[]> m = new HashMap<Character, int[]>();
@@ -170,6 +173,7 @@ final class UhidKeyboard {
             ServerLog.log("[text-diag] UHID typing failed: " + ServerLog.describe(error));
             closeLocked();
             failed = true;
+            nextRetryMs = System.currentTimeMillis() + RETRY_AFTER_MS;
             failureReason = ServerLog.describe(error);
             return false;
         }
@@ -178,11 +182,22 @@ final class UhidKeyboard {
     private boolean ensureReady() {
         if (layoutReady && uhid != null) return true;
         if (failed) {
-            ServerLog.log("[text-diag] UHID unavailable (cached): " + failureReason);
-            return false;
+            // Silent while cached: logging per keystroke chunk spams the
+            // log and the caller batches the paste fallback instead.
+            // One retry per minute in case layout enumeration was
+            // transiently not ready (MIUI/HyperOS is slow to publish
+            // layouts for a brand-new virtual device).
+            if (System.currentTimeMillis() < nextRetryMs) return false;
+            ServerLog.log("[text-diag] UHID retrying after failure: " + failureReason);
+            failed = false;
+            layoutsLogged = false;
         }
         try {
             File dev = new File("/dev/uhid");
+            ServerLog.log("[text-diag] UHID /dev/uhid exists=" + dev.exists()
+                    + " read=" + dev.canRead() + " write=" + dev.canWrite()
+                    + " uid=" + android.os.Process.myUid()
+                    + " groups=" + processGroups());
             uhid = new RandomAccessFile(dev, "rw");
             writeCreate();
             startDrainThread();
@@ -190,6 +205,7 @@ final class UhidKeyboard {
             if (!selectPersianLayout()) {
                 closeLocked();
                 failed = true;
+                nextRetryMs = System.currentTimeMillis() + RETRY_AFTER_MS;
                 failureReason = "no Persian keyboard layout offered by Android";
                 return false;
             }
@@ -199,6 +215,7 @@ final class UhidKeyboard {
             ServerLog.log("[text-diag] UHID create failed: " + ServerLog.describe(error));
             closeLocked();
             failed = true;
+            nextRetryMs = System.currentTimeMillis() + RETRY_AFTER_MS;
             failureReason = ServerLog.describe(error);
             return false;
         }
@@ -280,7 +297,7 @@ final class UhidKeyboard {
             ServerLog.log("[text-diag] UHID: InputManagerGlobal unavailable");
             return false;
         }
-        long deadline = System.currentTimeMillis() + 3000;
+        long deadline = System.currentTimeMillis() + 6000;
         Object identifier = null;
         String descriptor = null;
         while (System.currentTimeMillis() < deadline && descriptor == null) {
@@ -296,9 +313,21 @@ final class UhidKeyboard {
             return false;
         }
         ServerLog.log("[text-diag] UHID: selecting layout " + descriptor);
-        invoke(im, "addKeyboardLayoutForInputDevice", identifier, descriptor);
-        if (!invoke(im, "setCurrentKeyboardLayoutForInputDevice", identifier, descriptor)) {
-            ServerLog.log("[text-diag] UHID: setCurrentKeyboardLayout refused");
+        // Variants across Android/OEM builds: some need the layout added
+        // first, some refuse add but accept set, some only apply on a
+        // second set after EventHub reconfigures. Try add+set, then
+        // set alone, up to 3 rounds, checking current each time.
+        boolean setOk = false;
+        for (int attempt = 1; attempt <= 3 && !setOk; attempt++) {
+            invoke(im, "addKeyboardLayoutForInputDevice", identifier, descriptor);
+            setOk = invoke(im, "setCurrentKeyboardLayoutForInputDevice", identifier, descriptor);
+            if (!setOk) {
+                setOk = invoke(im, "setCurrentKeyboardLayoutForInputDevice", identifier, descriptor);
+            }
+            if (!setOk) sleep(400);
+        }
+        if (!setOk) {
+            ServerLog.log("[text-diag] UHID: setCurrentKeyboardLayout refused after retries");
             return false;
         }
         // Wait for the layout to actually become current.
@@ -322,13 +351,30 @@ final class UhidKeyboard {
             Method ids = im.getClass().getMethod("getInputDeviceIds");
             int[] deviceIds = (int[]) ids.invoke(im);
             Method get = im.getClass().getMethod("getInputDevice", int.class);
+            Object best = null;
+            int bestId = -1;
             for (int id : deviceIds) {
                 Object device = get.invoke(im, Integer.valueOf(id));
                 if (device == null) continue;
-                Object name = device.getClass().getMethod("getName").invoke(device);
-                if (DEVICE_NAME.equals(name)) {
-                    return device.getClass().getMethod("getIdentifier").invoke(device);
+                String name = String.valueOf(
+                        device.getClass().getMethod("getName").invoke(device));
+                int vendor = intMethod(device, "getVendorId");
+                int product = intMethod(device, "getProductId");
+                int sources = intMethod(device, "getSources");
+                boolean ours = DEVICE_NAME.equals(name)
+                        || (name.contains("Phonect") && vendor == 0 && product == 0);
+                if (ours && id > bestId) {
+                    best = device;
+                    bestId = id;
+                    ServerLog.log("[text-diag] UHID device id=" + id + " name=" + name
+                            + " vendor=" + vendor + " product=" + product
+                            + " sources=0x" + Integer.toHexString(sources)
+                            + " keyboardType=" + intMethod(device, "getKeyboardType")
+                            + " virtual=" + boolMethod(device, "isVirtual"));
                 }
+            }
+            if (best != null) {
+                return best.getClass().getMethod("getIdentifier").invoke(best);
             }
         } catch (Throwable error) {
             ServerLog.log("[text-diag] UHID: device scan failed "
@@ -337,43 +383,124 @@ final class UhidKeyboard {
         return null;
     }
 
-    private String findPersianLayout(Object im, Object identifier) {
-        StringBuilder seen = new StringBuilder();
+    private static int intMethod(Object target, String name) {
         try {
-            Method m = null;
-            for (Method candidate : im.getClass().getMethods()) {
-                if (candidate.getName().equals("getKeyboardLayoutsForInputDevice")) m = candidate;
-            }
-            if (m == null) return null;
-            Object layouts = m.invoke(im, identifier);
-            if (layouts == null) return null;
-            int len = java.lang.reflect.Array.getLength(layouts);
-            for (int i = 0; i < len; i++) {
-                Object layout = java.lang.reflect.Array.get(layouts, i);
-                if (layout == null) continue;
-                String desc = String.valueOf(
-                        layout.getClass().getMethod("getDescriptor").invoke(layout));
-                String label = "";
-                try {
-                    label = String.valueOf(
-                            layout.getClass().getMethod("getLabel").invoke(layout));
-                } catch (Throwable ignored) {
-                }
-                seen.append(desc).append(' ');
-                String hay = (desc + " " + label).toLowerCase();
-                if (hay.contains("persian") || hay.contains("farsi")
-                        || hay.contains("_fa") || hay.contains("/fa")) {
-                    return desc;
-                }
-            }
-        } catch (Throwable error) {
-            ServerLog.log("[text-diag] UHID: layout scan failed "
-                    + ServerLog.describe(error));
+            Object v = target.getClass().getMethod(name).invoke(target);
+            return v instanceof Number ? ((Number) v).intValue() : -1;
+        } catch (Throwable ignored) {
+            return -1;
         }
-        if (seen.length() > 0) {
-            ServerLog.log("[text-diag] UHID: layouts offered: " + seen);
+    }
+
+    private static boolean boolMethod(Object target, String name) {
+        try {
+            Object v = target.getClass().getMethod(name).invoke(target);
+            return Boolean.TRUE.equals(v);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Finds the Persian layout descriptor. The per-device list can be
+     * empty for a brand-new virtual device (seen on Xiaomi: identifier
+     * found, descriptor null) even though the layout exists system
+     * wide, so fall through every enumeration surface Android offers:
+     * per-device layouts, all layouts, descriptor lists, and finally
+     * known built-in descriptor candidates verified via
+     * getKeyboardLayout.
+     */
+    private String findPersianLayout(Object im, Object identifier) {
+        String found = scanLayouts(invokeResult(im,
+                "getKeyboardLayoutsForInputDevice", identifier),
+                "getKeyboardLayoutsForInputDevice");
+        if (found != null) return found;
+        found = scanLayouts(invokeResult(im, "getKeyboardLayouts"),
+                "getKeyboardLayouts");
+        if (found != null) return found;
+        found = scanLayouts(invokeResult(im,
+                "getKeyboardLayoutDescriptorsForInputDevice", identifier),
+                "getKeyboardLayoutDescriptorsForInputDevice");
+        if (found != null) return found;
+        found = scanLayouts(invokeResult(im, "getKeyboardLayoutDescriptors"),
+                "getKeyboardLayoutDescriptors");
+        if (found != null) return found;
+        String[] candidates = new String[]{
+                "android/com.android.server.input.InputManagerService/keyboard_layout_persian",
+                "com.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME/keyboard_layout_persian",
+                "keyboard_layout_persian",
+        };
+        for (String candidate : candidates) {
+            Object layout = invokeResult(im, "getKeyboardLayout", candidate);
+            if (layout != null && layout != INVOKE_FAILED
+                    && !Boolean.TRUE.equals(layout)) {
+                ServerLog.log("[text-diag] UHID: known descriptor verified " + candidate);
+                return candidate;
+            }
         }
         return null;
+    }
+
+    private String scanLayouts(Object layouts, String source) {
+        if (layouts == null || layouts == INVOKE_FAILED
+                || Boolean.TRUE.equals(layouts)) {
+            if (!layoutsLogged) {
+                ServerLog.log("[text-diag] UHID: " + source + " returned none");
+            }
+            return null;
+        }
+        java.util.List<Object> items = new java.util.ArrayList<Object>();
+        if (layouts.getClass().isArray()) {
+            int len = java.lang.reflect.Array.getLength(layouts);
+            for (int i = 0; i < len; i++) {
+                items.add(java.lang.reflect.Array.get(layouts, i));
+            }
+        } else if (layouts instanceof java.util.Collection) {
+            items.addAll((java.util.Collection<?>) layouts);
+        }
+        if (!layoutsLogged) {
+            ServerLog.log("[text-diag] UHID: " + source + " count=" + items.size());
+        }
+        StringBuilder seen = new StringBuilder();
+        for (Object layout : items) {
+            if (layout == null) continue;
+            String desc;
+            String label = "";
+            String tag = "";
+            if (layout instanceof String) {
+                desc = (String) layout;
+            } else {
+                desc = stringMethod(layout, "getDescriptor");
+                label = stringMethod(layout, "getLabel");
+                tag = stringMethod(layout, "getLanguageTag");
+            }
+            if (desc == null || desc.length() == 0) continue;
+            seen.append(desc).append(' ');
+            String hay = (desc + " " + label + " " + tag).toLowerCase();
+            // Descriptor forms: keyboard_layout_persian, .../fa, fa_IR,
+            // fa-IR, ISIRI; label may be localized Persian script.
+            if (hay.contains("persian") || hay.contains("farsi")
+                    || hay.contains("isiri") || hay.contains("فارسی")
+                    || hay.contains("_fa") || hay.contains("/fa")
+                    || hay.contains("fa_ir") || hay.contains("fa-ir")
+                    || hay.contains(" fa ") || hay.endsWith(" fa")) {
+                return desc;
+            }
+        }
+        if (seen.length() > 0 && !layoutsLogged) {
+            layoutsLogged = true;
+            ServerLog.log("[text-diag] UHID: layouts offered (" + source + "): " + seen);
+        }
+        return null;
+    }
+
+    private static String stringMethod(Object target, String name) {
+        try {
+            Object v = target.getClass().getMethod(name).invoke(target);
+            return v == null ? "" : String.valueOf(v);
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     private Object inputManagerGlobal() {
@@ -398,13 +525,30 @@ final class UhidKeyboard {
 
     private Object invokeResult(Object target, String name, Object... args) {
         try {
+            Throwable lastError = null;
             for (Method m : target.getClass().getMethods()) {
                 if (!m.getName().equals(name)
                         || m.getParameterTypes().length != args.length) continue;
-                m.setAccessible(true);
-                Object result = m.invoke(target, args);
-                return result == null ? Boolean.TRUE : result;
+                // Arity alone can pick the wrong overload on OEM builds;
+                // only call signatures whose types accept our arguments.
+                boolean compatible = true;
+                Class<?>[] types = m.getParameterTypes();
+                for (int i = 0; i < types.length; i++) {
+                    if (args[i] != null && !types[i].isInstance(args[i])) {
+                        compatible = false;
+                        break;
+                    }
+                }
+                if (!compatible) continue;
+                try {
+                    m.setAccessible(true);
+                    Object result = m.invoke(target, args);
+                    return result == null ? Boolean.TRUE : result;
+                } catch (Throwable error) {
+                    lastError = error;
+                }
             }
+            if (lastError != null) throw lastError;
             ServerLog.log("[text-diag] UHID: method not found " + name);
             return INVOKE_FAILED;
         } catch (Throwable error) {
@@ -412,6 +556,27 @@ final class UhidKeyboard {
                     + ServerLog.describe(error));
             return INVOKE_FAILED;
         }
+    }
+
+    String failureReason() {
+        return failureReason;
+    }
+
+    private static String processGroups() {
+        try {
+            java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.FileReader("/proc/self/status"));
+            try {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith("Groups:")) return line.substring(7).trim();
+                }
+            } finally {
+                reader.close();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "?";
     }
 
     private static void sleep(long ms) {

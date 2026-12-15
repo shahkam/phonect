@@ -1102,14 +1102,14 @@ class OwnEngineClient extends EventEmitter {
     this._textBuffer += text;
     if (this._textBuffer.length >= 128) return this.flushText();
     // Word boundary flushes immediately (space included in the batch).
-    if (/[\s.,;:!?،؛؟]$/.test(text)) return this.flushText();
+    if (/[\s.,;:!?،؛؟]$/.test(text) && !/[^\x00-\x7F]/.test(this._textBuffer)) return this.flushText();
     // Unicode (Persian/Arabic/CJK/emoji) is pasted on-device and each
-    // paste shows a system toast, so batch a whole word: 150ms idle,
-    // capped at 600ms total wait. Plain ASCII keys stay snappy (35ms).
+    // paste shows a system toast, so batch a whole sentence: 400ms idle,
+    // capped at 1500ms total wait. Plain ASCII keys stay snappy (35ms).
     const unicode = /[^\x00-\x7F]/.test(this._textBuffer);
-    const idle = unicode ? 150 : 35;
+    const idle = unicode ? 400 : 35;
     const waited = Date.now() - (this._textSince || Date.now());
-    const delay = Math.max(0, Math.min(idle, 600 - waited));
+    const delay = Math.max(0, Math.min(idle, 1500 - waited));
     if (this._textTimer) clearTimeout(this._textTimer);
     this._textTimer = setTimeout(() => this.flushText(), delay);
     if (this._textTimer.unref) this._textTimer.unref();

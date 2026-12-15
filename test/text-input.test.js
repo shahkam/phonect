@@ -44,8 +44,8 @@ test('renderer forwards IME composition text', () => {
 });
 test('unicode typing batches per word, paste delays trimmed', () => {
   const host = read('engine-src/host/client.js');
-  assert.match(host, /unicode \? 150 : 35/);
-  assert.match(host, /600 - waited/);
+  assert.match(host, /unicode \? 400 : 35/);
+  assert.match(host, /1500 - waited/);
   const clip = read('engine-src/server/src/main/java/com/phonect/engine/server/ClipboardSync.java');
   assert.match(clip, /PASTE_SETTLE_MS = 30L/);
   assert.match(clip, /PASTE_READ_MS = 150L/);
@@ -75,4 +75,19 @@ test('UHID keyboard is primary for Persian, clipboard last fallback', () => {
   // session teardown destroys the UHID device
   assert.match(read('engine-src/server/src/main/java/com/phonect/engine/server/ClientSession.java'),
     /injector\.close\(\)/);
+});
+
+test('UHID layout enumeration falls through all surfaces, paste coalesced', () => {
+  const uhid = read('engine-src/server/src/main/java/com/phonect/engine/server/UhidKeyboard.java');
+  assert.match(uhid, /getKeyboardLayoutsForInputDevice/);
+  assert.match(uhid, /"getKeyboardLayouts"/);
+  assert.match(uhid, /getKeyboardLayoutDescriptors/);
+  assert.match(uhid, /keyboard_layout_persian/);
+  assert.match(uhid, /getVendorId/);
+  assert.match(uhid, /\/dev\/uhid exists=/);
+  assert.match(uhid, /RETRY_AFTER_MS/);
+  const src = read('engine-src/server/src/main/java/com/phonect/engine/server/InputInjector.java');
+  assert.match(src, /PASTE_IDLE_MS = 900L/);
+  assert.match(src, /flushBufferedPaste/);
+  assert.match(src, /batching paste fallback/);
 });

@@ -18,11 +18,14 @@ body.emulator-body .phone {
   /* height:auto + aspect-ratio: never inherit the main window's
      fixed .phone height from styles.css media queries */
   width: min(calc(100vw - 28px), calc((100vh - 28px) * var(--ratio)));
+  max-width: calc(100vw - 28px);
   height: auto;
   aspect-ratio: var(--ratio) / 1;
   max-height: calc(100vh - 28px);
   border: 2px solid var(--frame-edge);
-  transition: width .3s ease, border-radius .3s ease, padding .3s ease;
+  /* A picked frame applies instantly in windowed mode too — no
+     morph transition inherited from the main-window preview. */
+  transition: none;
 }
 body.emulator-body .phone[data-frame="slab"] { --ratio: 0.45; --fr: 18px; --bezel: 10px; }
 body.emulator-body .phone[data-frame="island"] { --ratio: 0.47; --fr: 56px; --bezel: 12px; }

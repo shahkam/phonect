@@ -57,6 +57,15 @@ final class InputInjector {
     private final UhidKeyboard uhidKeyboard = new UhidKeyboard();
     private long lastPasteLogMs;
     private long lastSkipLogMs;
+    // Paste-fallback coalescing: if UHID is unavailable every paste
+    // shows a system toast, so buffered unicode is pasted once per
+    // pause/sentence instead of once per keystroke chunk.
+    private final StringBuilder pasteBuffer = new StringBuilder();
+    private long pasteBufferSinceMs;
+    private long pasteBufferLastMs;
+    private Thread pasteTimer;
+    private static final long PASTE_IDLE_MS = 900L;
+    private static final long PASTE_MAX_WAIT_MS = 2500L;
 
     /** Clipboard used to paste characters with no key mapping. */
     void setClipboard(ClipboardSync clipboard) {
@@ -204,6 +213,7 @@ final class InputInjector {
     // ------------------------------------------------------------------
 
     void scroll(float normX, float normY, float deltaX, float deltaY) {
+        flushBufferedPaste();
         long now = SystemClock.uptimeMillis();
         MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[1];
         properties[0] = new MotionEvent.PointerProperties();
@@ -228,6 +238,7 @@ final class InputInjector {
     }
 
     void key(int keyCode, boolean down) {
+        if (down) flushBufferedPaste();
         long now = SystemClock.uptimeMillis();
         KeyEvent event = new KeyEvent(now, now,
                 down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
@@ -344,14 +355,69 @@ final class InputInjector {
             diag("unicode chunk (" + chars + " chars) typed via UHID keyboard");
             return 0;
         }
+        // UHID unavailable (reason logged once by UhidKeyboard):
+        // coalesce into one paste per pause/sentence so the system
+        // "pasted from clipboard" toast does not fire per keystroke.
+        synchronized (pasteBuffer) {
+            if (pasteBuffer.length() == 0) {
+                pasteBufferSinceMs = SystemClock.uptimeMillis();
+                diag("UHID unavailable (" + uhidKeyboard.failureReason()
+                        + "); batching paste fallback");
+            }
+            pasteBuffer.append(chunk);
+            pasteBufferLastMs = SystemClock.uptimeMillis();
+            boolean sentenceEnd = chunk.endsWith(".") || chunk.endsWith("؟")
+                    || chunk.endsWith("!") || chunk.endsWith("?") || chunk.endsWith("\n");
+            if (sentenceEnd || pasteBuffer.length() >= 64) {
+                // fall through to immediate flush below
+            } else {
+                startPasteTimerLocked();
+                return 0;
+            }
+        }
+        flushBufferedPaste();
+        return 0;
+    }
+
+    private void startPasteTimerLocked() {
+        if (pasteTimer != null && pasteTimer.isAlive()) return;
+        pasteTimer = new Thread(new Runnable() {
+            @Override public void run() {
+                while (true) {
+                    try {
+                        Thread.sleep(150L);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                    synchronized (pasteBuffer) {
+                        if (pasteBuffer.length() == 0) return;
+                        long now = SystemClock.uptimeMillis();
+                        if (now - pasteBufferLastMs >= PASTE_IDLE_MS
+                                || now - pasteBufferSinceMs >= PASTE_MAX_WAIT_MS) {
+                            break;
+                        }
+                    }
+                }
+                flushBufferedPaste();
+            }
+        }, "phonect-paste-batch");
+        pasteTimer.setDaemon(true);
+        pasteTimer.start();
+    }
+
+    /** Pastes buffered unicode once (ACTION_MULTIPLE, then clipboard). */
+    void flushBufferedPaste() {
+        final String chunk;
+        synchronized (pasteBuffer) {
+            if (pasteBuffer.length() == 0) return;
+            chunk = pasteBuffer.toString();
+            pasteBuffer.setLength(0);
+        }
+        int chars = chunk.codePointCount(0, chunk.length());
         boolean accepted = injectUnicodeText(chunk);
         diag("unicode chunk (" + chars + " chars) via KeyEvent ACTION_MULTIPLE "
                 + (accepted ? "accepted" : "REFUSED"));
-        if (accepted) {
-            return 0;
-        }
-        // Last fallback only when every key path is refused:
-        // verified clipboard + Ctrl+V.
+        if (accepted) return;
         ClipboardSync clip = clipboard;
         int result = clip == null ? ClipboardSync.PASTE_UNAVAILABLE
                 : clip.pasteText(chunk, new ClipboardSync.PasteAction() {
@@ -360,7 +426,6 @@ final class InputInjector {
                     }
                 });
         diag("unicode chunk (" + chars + " chars) clipboard fallback result=" + result);
-        return result == ClipboardSync.PASTE_OK ? 0 : chars;
     }
 
     /**
@@ -400,6 +465,7 @@ final class InputInjector {
 
     /** Releases the UHID keyboard device (session teardown). */
     void close() {
+        flushBufferedPaste();
         uhidKeyboard.close();
     }
 

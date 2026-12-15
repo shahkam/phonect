@@ -50,10 +50,34 @@ test('emulator window resizes to frame aspect (fold/tablet wider)', () => {
   assert.match(main, /function resizeEmulatorForFrame/);
   assert.match(main, /resizeEmulatorForFrame\(saved\.deviceFrame\)/);
   // content size so title bars never eat the bezel; aspect lock
-  // cleared before programmatic resize (WMs refuse otherwise)
+  // cleared before programmatic resize (WMs refuse otherwise), then
+  // size+position in one setBounds with the title bar excluded from
+  // both the size and the re-locked aspect ratio
   assert.match(main, /useContentSize: true/);
   assert.match(main, /setAspectRatio\(0\)/);
-  assert.match(main, /setContentSize\(size\.width, size\.height\)/);
+  assert.match(main, /emuWin\.setBounds\(\{ x, y, width, height \}\)/);
+  assert.match(main, /setAspectRatio\(size\.width \/ size\.height, \{ width: extraW, height: extraH \}\)/);
+});
+
+test('frame applies in windowed mode, not only fullscreen', () => {
+  const main = read('src/main/main.js');
+  // resize is verified and retried if the WM refused/coalesced it
+  assert.match(main, /Math\.abs\(nw - size\.width\) > 2/);
+  assert.match(main, /applyEmulatorSize\(size, attempt \+ 1, seq\)/);
+  // a frame picked while fullscreen/maximized/minimized is deferred
+  // and landed when the window is windowed again
+  assert.match(main, /emuWin\.isFullScreen\(\) \|\| emuWin\.isMaximized\(\) \|\| emuWin\.isMinimized\(\)/);
+  assert.match(main, /pendingEmuSize = size/);
+  for (const ev of ['leave-full-screen', 'unmaximize', 'restore'])
+    assert.match(main, new RegExp(`emuWin\\.on\\('${ev}', reapplyEmulatorFrameSize\\)`));
+  assert.match(main, /function reapplyEmulatorFrameSize/);
+  // panel fullscreen/always-on-top act on the emulator window (the
+  // mirroring surface the panel docks beside), not the main window
+  assert.match(main, /const target = \(emuWin && !emuWin\.isDestroyed\(\)\) \? emuWin/);
+  assert.match(main, /target\.setFullScreen\(!target\.isFullScreen\(\)\)/);
+  assert.doesNotMatch(main, /win\.setFullScreen/);
+  // frame morphs instantly in the emulator (no preview transition)
+  assert.match(read('src/renderer/emulator.css'), /transition: none;/);
 });
 
 test('default emulator size shows full frame for every model', () => {

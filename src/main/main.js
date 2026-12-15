@@ -12,7 +12,7 @@ const { normalizeOptions } = require('../core/args');
 const { isUpdateAvailable, pickLatest } = require('../core/version');
 const { decideStage, stageSwitches } = require('../core/launch');
 const { dockBounds, panelVisibility, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
-const { emulatorContentSize } = require('../core/emulator-size');
+const { emulatorContentSize, frameRatio } = require('../core/emulator-size');
 const { progressSnapshot } = require('../core/progress');
 const { ensureServerJar } = require('../core/server-jar');
 const { runSelfUpdate, friendlyUpdateError } = require('../core/self-update');
@@ -28,6 +28,8 @@ let panelHideTimer = null;
 let emuWin = null;
 let emuSerial = null;
 let emuFrame = 'aurora';
+let pendingEmuSize = null; // frame size deferred while fullscreen/maximized/minimized
+let emuSizeSeq = 0; // supersedes stale resize retries
 let stoppingSession = false;
 const clipboardGuard = new ClipboardSyncGuard();
 let clipboardTimer = null;
@@ -343,9 +345,24 @@ function openEmulator(serial, settings, demo) {
     query: { frame: s.deviceFrame || 'aurora', finish: s.frameFinish || 'graphite',
       ...(demo ? { demo } : {}) }
   });
-  emuWin.once('ready-to-show', () => { if (emuWin && !emuWin.isDestroyed()) emuWin.show(); });
+  emuWin.once('ready-to-show', () => {
+    if (!emuWin || emuWin.isDestroyed()) return;
+    emuWin.show();
+    // Re-lock the aspect with the real title-bar size excluded, so
+    // the lock describes the CONTENT (frame) ratio on Windows/macOS.
+    const b = emuWin.getBounds();
+    const [cw, ch] = emuWin.getContentSize();
+    if (cw && ch) emuWin.setAspectRatio(cw / ch, { width: b.width - cw, height: b.height - ch });
+  });
   emuWin.on('move', positionPanel);
   emuWin.on('resize', positionPanel);
+  // A frame picked while fullscreen/maximized/minimized must land
+  // the moment the window is windowed again — never "only fullscreen
+  // shows the frame". Also heal a windowed aspect that a window
+  // manager refused to resize earlier.
+  emuWin.on('leave-full-screen', reapplyEmulatorFrameSize);
+  emuWin.on('unmaximize', reapplyEmulatorFrameSize);
+  emuWin.on('restore', reapplyEmulatorFrameSize);
   // Panel follows emulator focus: shown/docked while active,
   // hidden when the emulator loses focus or is minimized.
   emuWin.on('focus', syncPanelVisibility);
@@ -368,25 +385,63 @@ function openEmulator(serial, settings, demo) {
 }
 
 function closeEmulator() {
+  pendingEmuSize = null; emuSizeSeq++;
   if (emuWin && !emuWin.isDestroyed()) emuWin.close();
   emuWin = null; emuSerial = null;
   return { ok: true };
 }
 
-function applyEmulatorSize(size) {
+function applyEmulatorSize(size, attempt = 0, seq = ++emuSizeSeq) {
+  if (!emuWin || emuWin.isDestroyed() || !size) return;
+  // Electron silently ignores resizes of fullscreen/maximized/
+  // minimized windows, which left a newly picked frame unapplied
+  // in windowed mode. Defer it; reapplyEmulatorFrameSize lands it
+  // as soon as the window is windowed again.
+  if (emuWin.isFullScreen() || emuWin.isMaximized() || emuWin.isMinimized()) {
+    pendingEmuSize = size;
+    return;
+  }
+  pendingEmuSize = null;
   const area = screen.getDisplayMatching(emuWin.getBounds()).workArea;
   const b = emuWin.getBounds();
+  const [cw, ch] = emuWin.getContentSize();
+  // Title bar / window frame: excluded from the content (frame)
+  // size and from the aspect lock, or Windows enforces the ratio
+  // on the whole window and the frame inside comes out wrong.
+  const extraW = Math.max(0, b.width - cw);
+  const extraH = Math.max(0, b.height - ch);
+  const width = size.width + extraW;
+  const height = size.height + extraH;
+  const x = Math.max(area.x, Math.min(b.x, area.x + area.width - width));
+  const y = Math.max(area.y, Math.min(b.y, area.y + area.height - height));
   // Clear the aspect lock first: some window managers refuse a
   // programmatic resize that violates the locked aspect, which left
-  // the frame change unapplied until the user resized manually.
+  // the frame change unapplied until the user went fullscreen.
+  // Size+position go in ONE setBounds call (separate setContentSize
+  // then setPosition calls get coalesced/clamped on Windows).
   emuWin.setAspectRatio(0);
-  emuWin.setContentSize(size.width, size.height);
-  const nb = emuWin.getBounds();
-  emuWin.setPosition(
-    Math.max(area.x, Math.min(b.x, area.x + area.width - nb.width)),
-    Math.max(area.y, Math.min(b.y, area.y + area.height - nb.height)));
-  emuWin.setAspectRatio(size.width / size.height);
+  emuWin.setBounds({ x, y, width, height });
+  const [nw, nh] = emuWin.getContentSize();
+  if ((Math.abs(nw - size.width) > 2 || Math.abs(nh - size.height) > 2) && attempt < 3) {
+    // The WM refused/coalesced the resize: keep the lock cleared
+    // and retry shortly instead of locking the wrong aspect in.
+    setTimeout(() => { if (seq === emuSizeSeq) applyEmulatorSize(size, attempt + 1, seq); }, 120);
+    return;
+  }
+  emuWin.setAspectRatio(size.width / size.height, { width: extraW, height: extraH });
   positionPanel();
+}
+
+/** Lands a deferred frame size, or heals a mismatched window aspect. */
+function reapplyEmulatorFrameSize() {
+  if (!emuWin || emuWin.isDestroyed()) return;
+  if (pendingEmuSize) { applyEmulatorSize(pendingEmuSize); return; }
+  const [cw, ch] = emuWin.getContentSize();
+  if (!cw || !ch) return;
+  // Only intervene when the windowed aspect clearly is not the
+  // selected frame's (a refused resize); a user-shrunk window that
+  // still matches the frame ratio is left alone.
+  if (Math.abs(cw / ch - frameRatio(emuFrame)) > 0.04) resizeEmulatorForFrame(emuFrame);
 }
 
 function resizeEmulatorForStream(w, h) {
@@ -652,10 +707,16 @@ function registerIpc() {
   ipcMain.handle('device:reboot', (_e, serial, mode) => withProgress('Restarting phone', mode || '', 'task', () => engine.reboot(serial, mode)));
   ipcMain.handle('device:tool', (_e, serial, action, value) => engine.tool(serial, action, value));
   ipcMain.handle('app:window', (_e, action) => {
-    if (!win) return { ok: false };
-    if (action === 'fullscreen') win.setFullScreen(!win.isFullScreen());
-    if (action === 'alwaysOnTop') win.setAlwaysOnTop(!win.isAlwaysOnTop());
-    return { ok: true, fullscreen: win.isFullScreen(), alwaysOnTop: win.isAlwaysOnTop() };
+    // The panel docks beside the EMULATOR window, so its fullscreen /
+    // always-on-top buttons act on the emulator (the mirroring
+    // surface), not the main window behind it. Fall back to the main
+    // window only when no session/emulator exists.
+    const target = (emuWin && !emuWin.isDestroyed()) ? emuWin
+      : (win && !win.isDestroyed()) ? win : null;
+    if (!target) return { ok: false };
+    if (action === 'fullscreen') target.setFullScreen(!target.isFullScreen());
+    if (action === 'alwaysOnTop') target.setAlwaysOnTop(!target.isAlwaysOnTop());
+    return { ok: true, fullscreen: target.isFullScreen(), alwaysOnTop: target.isAlwaysOnTop() };
   });
   ipcMain.handle('panel:open', (_e, serial, demo) => openPanel(serial, demo));
   ipcMain.handle('panel:close', () => closePanel());
