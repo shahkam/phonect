@@ -6,6 +6,9 @@
 // the last npm line is surfaced verbatim as the detail text.
 
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const UPDATE_ARGS = [
   'install', '-g',
@@ -17,6 +20,119 @@ const UPDATE_COMMAND = `npm ${UPDATE_ARGS.join(' ')}`;
 
 function npmCommand(platform = process.platform) {
   return platform === 'win32' ? 'npm.cmd' : 'npm';
+}
+
+function pathApi(platform) { return platform === 'win32' ? path.win32 : path.posix; }
+function envValue(env, names) {
+  for (const name of names) if (env && env[name]) return env[name];
+  // Windows env keys are case-insensitive; GUI launches may carry "Path".
+  const keys = Object.keys(env || {});
+  for (const name of names) {
+    const key = keys.find((k) => k.toLowerCase() === name.toLowerCase());
+    if (key && env[key]) return env[key];
+  }
+  return '';
+}
+function isExecutableFile(file, fsImpl, platform) {
+  try {
+    if (!fsImpl.existsSync(file)) return false;
+    if (fsImpl.statSync && !fsImpl.statSync(file).isFile()) return false;
+    if (platform !== 'win32' && fsImpl.accessSync) fsImpl.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch { return false; }
+}
+function versionKey(name) {
+  return String(name).replace(/^v/, '').split(/[^0-9]+/).filter(Boolean).map(Number);
+}
+function compareVersionDesc(a, b) {
+  const av = versionKey(a); const bv = versionKey(b);
+  for (let i = 0; i < Math.max(av.length, bv.length); i += 1) {
+    if ((bv[i] || 0) !== (av[i] || 0)) return (bv[i] || 0) - (av[i] || 0);
+  }
+  return String(b).localeCompare(String(a));
+}
+function versionedCandidates(baseDir, suffixParts, npmName, fsImpl, P) {
+  let entries = [];
+  try { entries = fsImpl.readdirSync(baseDir); } catch { return []; }
+  return entries.map((e) => (typeof e === 'string' ? e : e && e.name)).filter(Boolean)
+    .sort(compareVersionDesc)
+    .map((version) => P.join(baseDir, version, ...suffixParts, npmName));
+}
+
+// GUI launches (desktop icon / Finder / Start menu) often inherit a
+// minimal PATH without nvm/volta/fnm shims, so a bare `npm` spawn fails
+// with ENOENT even though Node is installed. Resolve an absolute npm.
+function resolveNpmCommand({ platform = process.platform, env = process.env,
+  execPath = process.execPath, homeDir = os.homedir(), fsImpl = fs } = {}) {
+  const P = pathApi(platform);
+  const win = platform === 'win32';
+  const names = win ? ['npm.cmd', 'npm.exe', 'npm.bat'] : ['npm'];
+  const candidates = [];
+  const add = (file) => { if (file && !candidates.includes(file)) candidates.push(file); };
+  const addDir = (dir) => { if (dir) for (const n of names) add(P.join(dir, n)); };
+
+  // 1. Explicit env override (file or containing directory).
+  for (const raw of [envValue(env, ['PHONECT_NPM']), envValue(env, ['NPM_EXECPATH', 'npm_execpath'])]) {
+    if (!raw) continue;
+    // npm_execpath points at npm-cli.js; its sibling shim is what we spawn.
+    if (/npm-cli\.js$/i.test(raw)) addDir(P.dirname(P.dirname(P.dirname(raw))));
+    add(raw); addDir(raw);
+  }
+  // 2. PATH as inherited.
+  const delimiter = win ? ';' : ':';
+  for (const dir of envValue(env, ['PATH']).split(delimiter)) if (dir) addDir(dir.replace(/^"|"$/g, ''));
+  // 3. Beside the running binary (node installs ship npm alongside).
+  if (execPath) addDir(P.dirname(execPath));
+  const home = homeDir || envValue(env, win ? ['USERPROFILE', 'HOME'] : ['HOME']);
+  if (win) {
+    const appData = envValue(env, ['APPDATA']) || (home && P.join(home, 'AppData', 'Roaming'));
+    const localAppData = envValue(env, ['LOCALAPPDATA']) || (home && P.join(home, 'AppData', 'Local'));
+    addDir(P.join(envValue(env, ['ProgramFiles']) || 'C:\\Program Files', 'nodejs'));
+    addDir(P.join(envValue(env, ['ProgramFiles(x86)']) || 'C:\\Program Files (x86)', 'nodejs'));
+    if (appData) addDir(P.join(appData, 'npm'));
+    if (localAppData) {
+      addDir(P.join(localAppData, 'Programs', 'nodejs'));
+      addDir(P.join(localAppData, 'Volta', 'bin'));
+    }
+    if (envValue(env, ['VOLTA_HOME'])) addDir(P.join(envValue(env, ['VOLTA_HOME']), 'bin'));
+    if (envValue(env, ['NVM_SYMLINK'])) addDir(envValue(env, ['NVM_SYMLINK']));
+    if (envValue(env, ['NVM_HOME'])) addDir(envValue(env, ['NVM_HOME']));
+    if (appData) for (const c of versionedCandidates(P.join(appData, 'nvm'), [], names[0], fsImpl, P)) add(c);
+    if (appData) for (const c of versionedCandidates(P.join(appData, 'fnm', 'node-versions'), ['installation'], names[0], fsImpl, P)) add(c);
+  } else if (home) {
+    const nvmDir = envValue(env, ['NVM_DIR']) || P.join(home, '.nvm');
+    for (const c of versionedCandidates(P.join(nvmDir, 'versions', 'node'), ['bin'], 'npm', fsImpl, P)) add(c);
+    addDir(P.join(envValue(env, ['VOLTA_HOME']) || P.join(home, '.volta'), 'bin'));
+    const fnmBases = [envValue(env, ['FNM_DIR']), P.join(home, '.local', 'share', 'fnm'),
+      P.join(home, '.fnm'), P.join(home, 'Library', 'Application Support', 'fnm')].filter(Boolean);
+    for (const base of fnmBases) {
+      for (const c of versionedCandidates(P.join(base, 'node-versions'), ['installation', 'bin'], 'npm', fsImpl, P)) add(c);
+    }
+    addDir('/usr/local/bin');
+    addDir('/opt/homebrew/bin');
+    addDir('/usr/bin');
+  }
+  for (const candidate of candidates) {
+    if (isExecutableFile(candidate, fsImpl, platform)) return candidate;
+  }
+  return npmCommand(platform);
+}
+
+// npm's shim is `#!/usr/bin/env node`, so the child PATH must contain
+// the node bin dir even when the GUI PATH did not.
+function buildUpdateEnv({ env = process.env, platform = process.platform,
+  npmPath = '', execPath = process.execPath } = {}) {
+  const P = pathApi(platform);
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const dirs = [];
+  const addDir = (dir) => { if (dir && dir !== '.' && !dirs.includes(dir)) dirs.push(dir); };
+  if (npmPath && P.dirname(npmPath) !== '.') addDir(P.dirname(npmPath));
+  if (execPath) addDir(P.dirname(execPath));
+  for (const dir of envValue(env, ['PATH']).split(delimiter)) addDir(dir);
+  const out = { ...env, npm_config_progress: 'false', npm_config_loglevel: 'info' };
+  const pathKey = Object.keys(out).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  out[pathKey] = dirs.join(delimiter);
+  return out;
 }
 
 // Map an npm log line to an estimated completion percent (null = no
@@ -51,12 +167,14 @@ function friendlyUpdateError(output, code) {
 // onLine(line) for every npm output line, onChild(child) so the caller
 // can wire cancellation. Resolves {ok, code, output} — never rejects.
 function runSelfUpdate({ spawnImpl = spawn, platform = process.platform,
-  onProgress = () => {}, onLine = () => {}, onChild = () => {}, env = process.env } = {}) {
+  onProgress = () => {}, onLine = () => {}, onChild = () => {}, env = process.env,
+  execPath = process.execPath, homeDir = os.homedir(), fsImpl = fs } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawnImpl(npmCommand(platform), UPDATE_ARGS, {
-        env: { ...env, npm_config_progress: 'false', npm_config_loglevel: 'info' },
+      const npmPath = resolveNpmCommand({ platform, env, execPath, homeDir, fsImpl });
+      child = spawnImpl(npmPath, UPDATE_ARGS, {
+        env: buildUpdateEnv({ env, platform, npmPath, execPath }),
         // .cmd shims on Windows need a shell; args are fixed constants.
         shell: platform === 'win32',
         windowsHide: true
@@ -94,4 +212,4 @@ function runSelfUpdate({ spawnImpl = spawn, platform = process.platform,
   });
 }
 
-module.exports = { UPDATE_ARGS, UPDATE_COMMAND, npmCommand, parseNpmProgress, friendlyUpdateError, runSelfUpdate };
+module.exports = { UPDATE_ARGS, UPDATE_COMMAND, npmCommand, resolveNpmCommand, buildUpdateEnv, parseNpmProgress, friendlyUpdateError, runSelfUpdate };
