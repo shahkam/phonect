@@ -12,7 +12,7 @@ const required = [
   'src/renderer/index.html', 'src/renderer/styles.css', 'src/renderer/app.js',
   'src/renderer/panel.html', 'src/renderer/panel.css', 'src/renderer/panel.js',
   'src/renderer/emulator.html', 'src/renderer/emulator.css', 'src/renderer/emulator.js', 'src/core/panel.js', 'src/core/progress.js',
-  'assets/icon.svg', 'bin/phonect.js', 'scripts/postinstall.mjs', 'docs/INSTALL.md', 'docs/USER_GUIDE.md',
+  'assets/icon.svg', 'bin/phonect.js', 'bin/phonect-mcp.js', 'src/mcp/server.js', 'docs/MCP.md', 'scripts/postinstall.mjs', 'docs/INSTALL.md', 'docs/USER_GUIDE.md',
   'build-resources/after-install.sh', 'build-resources/after-remove.sh', 'src/core/launch.js',
   'src/core/server-jar.js', 'src/core/adb-bundle.js', 'src/core/recording.js', 'scripts/fetch-adb.mjs', 'THIRD_PARTY_NOTICES.md', 'src/core/self-update.js', 'engine-src/dist/phonect-server.jar.b64',
   'docs/screenshots/phonect-windows.svg', 'docs/screenshots/phonect-macos.svg',

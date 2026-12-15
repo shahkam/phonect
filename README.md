@@ -150,3 +150,16 @@ bundled adb (Android SDK Platform-Tools 37.0.3), with system adb as fallback.
 - **Recording** starts/stops from the panel, shows elapsed time/size progress, and saves WebM or MP4 depending on Chromium MediaRecorder support.
 - **Unicode typing**: Persian/Arabic/CJK/emoji typed in the emulator window (or sent from the panel) are entered via clipboard paste on-device, preserving and restoring your previous phone clipboard; Latin text goes as real key events.
 - **Bundled adb**: packaged builds ship pinned Platform-Tools 37.0.3 in extraResources; npm postinstall fetches the same checksum-verified bundle. Runtime never downloads, so instant open is preserved. Linux arm64/Windows arm64 fall back to system adb.
+
+## MCP server (AI control)
+
+Phonect includes a local MCP server (`phonect-mcp`, stdio, no external
+server) so AI assistants like Claude, Cursor and VS Code can control your
+phone: screenshot, tap/swipe, type Persian/Unicode text, install and
+analyze apps, transfer files, read logcat, record, mirror and more.
+
+```json
+{ "mcpServers": { "phonect": { "command": "phonect-mcp" } } }
+```
+
+Full tool list, client configs and security notes: [docs/MCP.md](docs/MCP.md).

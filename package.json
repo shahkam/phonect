@@ -1,7 +1,8 @@
 {
   "author": "Mohammad Reza Hosseini",
   "bin": {
-    "phonect": "bin/phonect.js"
+    "phonect": "bin/phonect.js",
+    "phonect-mcp": "bin/phonect-mcp.js"
   },
   "bugs": {
     "url": "https://github.com/shahkam/phonect/issues"
@@ -130,7 +131,8 @@
     "engine-src/LICENSE",
     "engine-src/README.md",
     "scripts/fetch-adb.mjs",
-    "THIRD_PARTY_NOTICES.md"
+    "THIRD_PARTY_NOTICES.md",
+    "docs/MCP.md"
   ],
   "homepage": "https://github.com/shahkam/phonect",
   "keywords": [
@@ -141,7 +143,8 @@
     "remote-control",
     "windows",
     "macos",
-    "linux"
+    "linux",
+    "mcp"
   ],
   "license": "MIT",
   "main": "src/main/main.js",
@@ -173,5 +176,5 @@
     "start": "electron .",
     "test": "node --test"
   },
-  "version": "1.4.9"
+  "version": "1.5.0"
 }
