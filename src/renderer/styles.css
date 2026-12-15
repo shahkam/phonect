@@ -383,44 +383,6 @@ input[type="range"] { width: 100%; margin-top: 10px; accent-color: var(--accent)
   .phone[data-frame="frameless"] { --fw: 142px; --fh: 290px; }
 }
 
-/* ---------- Emulator tool bar ---------- */
-.emu-bar {
-  flex: none; align-self: center; display: flex; flex-direction: column; gap: 3px;
-  background: rgba(10,14,12,.72); border: 1px solid var(--line); border-radius: 16px;
-  padding: 8px 6px; max-height: 100%; overflow-y: auto; scrollbar-width: none;
-  box-shadow: 0 14px 34px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.05);
-}
-.emu-bar::-webkit-scrollbar { display: none; }
-.emu-btn {
-  position: relative; width: 38px; height: 38px; border-radius: 11px; border: 0;
-  background: transparent; color: var(--muted); display: grid; place-items: center;
-  transition: background .15s, color .15s, transform .15s;
-}
-.emu-btn svg { width: 19px; height: 19px; }
-.emu-btn:hover { background: rgba(200,241,105,.12); color: var(--accent); transform: translateX(-1px); }
-.emu-btn.on { background: rgba(200,241,105,.18); color: var(--accent); }
-.emu-btn.on::after {
-  content: ""; position: absolute; right: 4px; top: 4px; width: 5px; height: 5px;
-  border-radius: 50%; background: var(--accent);
-}
-.emu-btn .tip {
-  position: absolute; right: calc(100% + 10px); top: 50%; transform: translateY(-50%) translateX(4px);
-  background: #1e2621; color: var(--text); border: 1px solid var(--line);
-  font-size: 12px; font-weight: 650; padding: 5px 10px; border-radius: 8px;
-  white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s; z-index: 20;
-}
-.emu-btn:hover .tip { opacity: 1; transform: translateY(-50%) translateX(0); }
-.emu-sep { height: 1px; background: var(--line); margin: 5px 7px; }
-.emu-drawer {
-  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
-  background: var(--panel); border: 1px solid var(--accent); border-radius: 16px; padding: 14px 16px;
-}
-.emu-drawer h4 { margin: 0; font-size: 14px; }
-.emu-drawer label { margin: 0; }
-.emu-drawer input[type="text"], .emu-drawer input[type="number"] { width: 130px; margin-top: 4px; }
-.emu-drawer input[type="range"] { width: 220px; margin: 0; }
-.emu-drawer .note { color: var(--muted); font-size: 12.5px; line-height: 1.55; flex-basis: 100%; }
-@media (max-width: 1120px) { .emu-btn { width: 34px; height: 34px; } }
 
 /* stage layout with emu bar */
 .stage-card { gap: 18px; padding: 26px 28px; align-items: center; overflow: hidden; }
@@ -433,35 +395,18 @@ input[type="range"] { width: 100%; margin-top: 10px; accent-color: var(--accent)
   .phone[data-frame="tablet"] { --fw: 208px; }
   .stage-card { gap: 12px; padding: 20px; }
 }
-.emu-bar { max-height: 396px; }
-.emu-btn { width: 36px; height: 36px; }
 
 /* ---------- In-app mirroring is the primary surface ---------- */
-/* Bigger phone at the default 1440px window; emulator panel always
-   sits beside the frame (never hidden, only shrinks with the phone). */
+/* Bigger phone at the default 1440px window. The emulator panel is a
+   separate window docked beside this one while mirroring — it is
+   never part of the main page. */
 .phone { --fw: 208px; --fh: 426px; }
 .phone[data-frame="slab"] { --fw: 204px; --fh: 430px; }
 .phone[data-frame="island"] { --fw: 206px; --fh: 424px; }
 .phone[data-frame="fold"] { --fw: 280px; --fh: 396px; }
 .phone[data-frame="tablet"] { --fw: 288px; --fh: 412px; }
 .phone[data-frame="frameless"] { --fw: 210px; --fh: 428px; }
-.emu-bar { max-height: 440px; flex: none; }
 .stage-card { padding: 22px 26px; }
-/* Emulator panel only exists while a session is live: hidden on the
-   main page, slides in beside the frame when mirroring starts. */
-.emu-bar {
-  width: 0; padding-left: 0; padding-right: 0; border-color: transparent;
-  opacity: 0; transform: translateX(10px); pointer-events: none;
-  overflow: hidden; margin-left: -18px;
-  transition: width .35s ease, opacity .3s ease, transform .35s ease,
-    padding .35s ease, margin .35s ease, border-color .3s ease;
-}
-body.live .emu-bar {
-  width: 50px; padding-left: 6px; padding-right: 6px;
-  border-color: var(--line); opacity: 1; transform: none;
-  pointer-events: auto; margin-left: 0; overflow-y: auto; overflow-x: visible;
-}
-body:not(.live) .emu-drawer { display: none !important; }
 .log-panel { min-height: 84px; }
 body.live .phone-clock, body.live .phone-date, body.live .phone-apps { display: none; }
 body.live .phone-status { z-index: 6; }
@@ -475,7 +420,6 @@ body.live .stage-copy .feature-strip { display: none; }
   .phone[data-frame="fold"] { --fw: 238px; --fh: 338px; }
   .phone[data-frame="tablet"] { --fw: 244px; --fh: 352px; }
   .phone[data-frame="frameless"] { --fw: 178px; --fh: 364px; }
-  .emu-bar { max-height: 376px; }
 }
 @media (max-width: 1120px) {
   .layout { grid-template-columns: 232px minmax(0, 1fr) 272px; gap: 12px; padding: 6px 14px 16px; }
@@ -485,6 +429,5 @@ body.live .stage-copy .feature-strip { display: none; }
   .phone[data-frame="fold"] { --fw: 204px; --fh: 288px; }
   .phone[data-frame="tablet"] { --fw: 210px; --fh: 300px; }
   .phone[data-frame="frameless"] { --fw: 152px; --fh: 310px; }
-  .emu-bar { max-height: 322px; }
   .stage-card { gap: 10px; padding: 16px; }
 }

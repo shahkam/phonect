@@ -1,0 +1,79 @@
+:root {
+  --bg: #101613; --panel: #171e1a; --line: rgba(255,255,255,.1);
+  --text: #eef3ec; --muted: #9db3a4; --accent: #c8f169; --danger: #ff7a6b;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  display: flex; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: transparent; color: var(--text); user-select: none;
+}
+.rail-wrap {
+  flex: none; width: 64px; height: 100%; display: flex; flex-direction: column;
+  align-items: center; background: rgba(13,18,15,.96);
+  border: 1px solid var(--line); border-radius: 18px; padding: 6px 0 8px;
+  box-shadow: 0 16px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.06);
+}
+.drag {
+  flex: none; width: 28px; height: 14px; margin: 2px 0 6px; cursor: grab;
+  -webkit-app-region: drag; border-radius: 6px;
+  background:
+    radial-gradient(circle, var(--muted) 1.6px, transparent 1.7px) 4px 2px / 10px 6px repeat;
+  opacity: .7;
+}
+.rail {
+  flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column;
+  align-items: center; gap: 2px; overflow-y: auto; scrollbar-width: none;
+  padding: 2px 0;
+}
+.rail::-webkit-scrollbar { display: none; }
+.emu-btn {
+  position: relative; flex: none; width: 38px; height: 30px; border-radius: 12px;
+  border: 0; background: transparent; color: var(--muted); display: grid;
+  place-items: center; cursor: pointer;
+  transition: background .15s, color .15s, transform .15s;
+}
+.emu-btn svg { width: 18px; height: 18px; }
+.emu-btn:hover { background: rgba(200,241,105,.13); color: var(--accent); transform: translateX(-1px); }
+.emu-btn.on { background: rgba(200,241,105,.18); color: var(--accent); }
+.emu-btn.on::after {
+  content: ""; position: absolute; right: 5px; top: 5px; width: 5px; height: 5px;
+  border-radius: 50%; background: var(--accent);
+}
+.emu-btn.danger:hover { background: rgba(255,122,107,.16); color: var(--danger); }
+.emu-btn .tip {
+  position: fixed; left: 72px; transform: translateY(-50%);
+  background: #1e2621; color: var(--text); border: 1px solid var(--line);
+  font-size: 12px; font-weight: 650; padding: 5px 10px; border-radius: 8px;
+  white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .15s;
+  z-index: 20; box-shadow: 0 8px 22px rgba(0,0,0,.45);
+}
+.emu-sep { flex: none; width: 26px; height: 1px; background: var(--line); margin: 3px 0; }
+.status {
+  flex: none; max-width: 58px; min-height: 14px; font-size: 9.5px; line-height: 1.25;
+  color: var(--muted); text-align: center; overflow: hidden;
+}
+.status.error { color: var(--danger); }
+.drawer {
+  flex: 1; min-width: 0; margin-left: 8px; align-self: flex-start;
+  max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  background: rgba(18,24,20,.98); border: 1px solid var(--line); border-radius: 18px;
+  padding: 16px; box-shadow: 0 16px 40px rgba(0,0,0,.5);
+}
+.drawer.hidden { display: none; }
+.drawer h4 { margin: 0; font-size: 15px; }
+.drawer label { display: block; font-size: 12.5px; color: var(--muted); }
+.drawer input[type="text"], .drawer input[type="number"] {
+  width: 100%; margin-top: 5px; padding: 9px 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: #0d120f; color: var(--text);
+  font: inherit; outline: none;
+}
+.drawer input:focus { border-color: var(--accent); }
+.drawer input[type="range"] { width: 100%; accent-color: var(--accent); }
+.drawer .note { color: var(--muted); font-size: 12.5px; line-height: 1.55; margin: 0; }
+.drawer button {
+  padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--text); font: inherit; font-weight: 650; cursor: pointer;
+}
+.drawer button.primary { background: var(--accent); color: #16210a; border-color: transparent; }
+.drawer button:hover { filter: brightness(1.12); }

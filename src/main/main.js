@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Engine } = require('./engine');
@@ -9,11 +9,14 @@ const { DEFAULT_OPTIONS, PRESETS } = require('../core/presets');
 const { normalizeOptions } = require('../core/args');
 const { isUpdateAvailable } = require('../core/version');
 const { decideStage, stageSwitches } = require('../core/launch');
+const { dockBounds, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
 
 const REPO = 'shahkam/phonect';
 let win = null;
 let engine = null;
 let ownEngine = null;
+let panelWin = null;
+let panelDrawerOpen = false;
 
 // --- Start-up log + Linux crash self-heal (see src/core/launch.js) ---
 // Every launch appends to <userData>/logs/phonect.log so a failed start
@@ -109,18 +112,25 @@ function createWindow() {
   });
   if (shotPath) {
     win.webContents.once('did-finish-load', () => {
+      if (process.env.PHONECT_LIVE) openPanel('R5CX41ABCDE', demo || 'linux');
       setTimeout(async () => {
         try {
           const image = await win.webContents.capturePage();
           fs.mkdirSync(path.dirname(shotPath), { recursive: true });
           fs.writeFileSync(shotPath, image.toPNG());
           console.log(`screenshot: ${shotPath}`);
+          if (panelWin && !panelWin.isDestroyed()) {
+            const panelImage = await panelWin.webContents.capturePage();
+            const panelPath = shotPath.replace(/\.png$/, '-panel.png');
+            fs.writeFileSync(panelPath, panelImage.toPNG());
+            console.log(`screenshot: ${panelPath} bounds=${JSON.stringify(panelWin.getBounds())} main=${JSON.stringify(win.getBounds())}`);
+          }
         } catch (err) {
           console.error(`screenshot failed: ${err.message}`);
           process.exitCode = 1;
         }
         app.quit();
-      }, 900);
+      }, 1400);
     });
   }
   Menu.setApplicationMenu(null);
@@ -142,11 +152,74 @@ function createWindow() {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.on('closed', () => { win = null; });
+  win.on('move', positionPanel);
+  win.on('resize', positionPanel);
+  win.on('closed', () => { closePanel(); win = null; });
+}
+
+
+/* ---------- Emulator panel window ----------
+   The emulator tools live in their own frameless always-on-top window
+   docked beside the mirroring surface — never on the main page. It
+   opens when a session starts (in-app own-engine or bundled external
+   window), follows the main window when it moves/resizes, and closes
+   when the session stops. */
+function panelBounds() {
+  const width = panelDrawerOpen ? PANEL_DRAWER_WIDTH : PANEL_WIDTH;
+  if (!win || win.isDestroyed()) {
+    const area = screen.getPrimaryDisplay().workArea;
+    return dockBounds({ x: area.x, y: area.y, width: 0, height: area.height }, area, width, 720);
+  }
+  const bounds = win.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+  return dockBounds(bounds, area, width, Math.min(bounds.height, 920));
+}
+
+function positionPanel() {
+  if (!panelWin || panelWin.isDestroyed()) return;
+  const b = panelBounds();
+  panelWin.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+}
+
+function openPanel(serial, demo) {
+  if (panelWin && !panelWin.isDestroyed()) { positionPanel(); panelWin.showInactive(); return { ok: true }; }
+  panelDrawerOpen = false;
+  const b = panelBounds();
+  panelWin = new BrowserWindow({
+    x: b.x, y: b.y, width: b.width, height: b.height,
+    frame: false, resizable: false, movable: true, minimizable: false,
+    maximizable: false, fullscreenable: false, skipTaskbar: true,
+    alwaysOnTop: true, show: false, transparent: true,
+    backgroundColor: '#00000000', title: 'Phonect tools',
+    icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+      offscreen: Boolean(process.env.PHONECT_SHOT)
+    }
+  });
+  panelWin.setAlwaysOnTop(true, 'floating');
+  panelWin.loadFile(path.join(__dirname, '..', 'renderer', 'panel.html'), {
+    query: { serial: serial || '', ...(demo ? { demo } : {}),
+      ...(process.env.PHONECT_PANEL_DRAWER ? { drawer: process.env.PHONECT_PANEL_DRAWER } : {}) }
+  });
+  panelWin.once('ready-to-show', () => { positionPanel(); panelWin.showInactive(); });
+  panelWin.on('closed', () => { panelWin = null; panelDrawerOpen = false; });
+  logLine('emulator panel window opened beside mirroring window');
+  return { ok: true };
+}
+
+function closePanel() {
+  if (panelWin && !panelWin.isDestroyed()) panelWin.close();
+  panelWin = null; panelDrawerOpen = false;
+  return { ok: true };
 }
 
 function registerIpc() {
-  const send = (data) => { if (win && !win.isDestroyed()) win.webContents.send('session:event', data); };
+  const send = (data) => {
+    if (data && (data.type === 'closed' || data.type === 'error')) closePanel();
+    if (win && !win.isDestroyed()) win.webContents.send('session:event', data);
+  };
 
   ipcMain.handle('engine:status', () => engine.status());
   ipcMain.handle('devices:list', () => engine.listDevices());
@@ -163,17 +236,18 @@ function registerIpc() {
       if (!ownEngine) ownEngine = new OwnEngineSession({ app, adbPath: engine.adb, log: logLine });
       send({ type: 'status', message: 'Starting in-app mirroring…' });
       const res = await ownEngine.start(serial, options, send);
-      if (res.ok) { activeMode = 'own'; return res; }
+      if (res.ok) { activeMode = 'own'; openPanel(serial); return res; }
       const message = `In-app mirroring could not start (${res.error}). ` +
-        'Falling back to the bundled engine window — the device frame and panel stay here.';
+        'Falling back to the bundled engine window — the emulator panel opens beside it.';
       logLine(message);
       send({ type: 'fallback', message });
     }
     const res = await engine.startSession(serial, options, title, send);
-    if (res && res.ok) activeMode = 'bundled';
+    if (res && res.ok) { activeMode = 'bundled'; openPanel(serial); }
     return { ...res, engine: 'bundled', inApp: false };
   });
   ipcMain.handle('session:stop', async () => {
+    closePanel();
     const mode = activeMode; activeMode = null;
     if (mode === 'own' && ownEngine) return ownEngine.stop();
     if (mode === 'bundled') return engine.stopSession();
@@ -193,6 +267,13 @@ function registerIpc() {
     if (action === 'fullscreen') win.setFullScreen(!win.isFullScreen());
     if (action === 'alwaysOnTop') win.setAlwaysOnTop(!win.isAlwaysOnTop());
     return { ok: true, fullscreen: win.isFullScreen(), alwaysOnTop: win.isAlwaysOnTop() };
+  });
+  ipcMain.handle('panel:open', (_e, serial, demo) => openPanel(serial, demo));
+  ipcMain.handle('panel:close', () => closePanel());
+  ipcMain.handle('panel:resize', (_e, drawerOpen) => {
+    panelDrawerOpen = Boolean(drawerOpen);
+    positionPanel();
+    return { ok: true };
   });
   ipcMain.handle('settings:get', () => ({ settings: readSettings(), presets: PRESETS }));
   ipcMain.handle('settings:set', (_e, settings) => writeSettings(settings));
@@ -294,11 +375,13 @@ if (!gotLock) {
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
   app.on('window-all-closed', () => {
+    closePanel();
     if (engine) engine.stopSession();
     if (ownEngine) ownEngine.stop().catch(() => {});
     if (process.platform !== 'darwin') app.quit();
   });
   app.on('before-quit', () => {
+    closePanel();
     if (engine) engine.stopSession();
     if (ownEngine) ownEngine.stop().catch(() => {});
   });
