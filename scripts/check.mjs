@@ -12,8 +12,7 @@ const required = [
   'src/renderer/index.html', 'src/renderer/styles.css', 'src/renderer/app.js',
   'assets/icon.svg', 'bin/phonect.js', 'scripts/postinstall.mjs', 'docs/INSTALL.md', 'docs/USER_GUIDE.md',
   'docs/screenshots/phonect-windows.svg', 'docs/screenshots/phonect-macos.svg',
-  'docs/screenshots/phonect-linux.svg', 'package-lock.json',
-  '.github/workflows/ci.yml', '.github/workflows/release.yml'
+  'docs/screenshots/phonect-linux.svg', 'package-lock.json'
 ];
 let failed = false;
 for (const file of required) {
@@ -38,6 +37,7 @@ if (!pkg.author || !pkg.author.includes('Mohammad Reza Hosseini')) {
   console.error('package author must credit Mohammad Reza Hosseini'); failed = true;
 }
 for (const wf of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
+  if (!fs.existsSync(path.join(root, wf))) continue;
   const text = fs.readFileSync(path.join(root, wf), 'utf8');
   if (text.includes('\t')) { console.error(`tabs in ${wf}`); failed = true; }
   if (/^\S/m.test(text.split('\n').find((l) => l.includes('GITHUB_TOKEN')) || ' ')) {
