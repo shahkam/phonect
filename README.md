@@ -55,7 +55,7 @@ Mirroring uses Phonect's own proprietary engine. You also need adb
 | Windows 10/11 (64-bit) | `Phonect-*-Windows-x64-Setup.exe` (installer) or `-Portable.exe` |
 | macOS Apple Silicon (M1/M2/M3/M4) | `Phonect-*-macOS-arm64.dmg` |
 | macOS Intel | `Phonect-*-macOS-x64.dmg` |
-| Linux (64-bit) | `Phonect-*-Linux-x64.AppImage` or `.deb` |
+| Linux (64-bit) | `Phonect-*-Linux-x86_64.AppImage` or `Phonect-*-Linux-amd64.deb` |
 
 SHA-256 checksums are attached to every release as `SHA256SUMS-*.txt`.
 

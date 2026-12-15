@@ -36,14 +36,14 @@ The npm install also creates the Phonect app icon automatically.
 **AppImage** (works on most distributions):
 
 ```bash
-chmod +x Phonect-*-Linux-x64.AppImage
-./Phonect-*-Linux-x64.AppImage
+chmod +x Phonect-*-Linux-x86_64.AppImage
+./Phonect-*-Linux-x86_64.AppImage
 ```
 
 **Debian / Ubuntu:**
 
 ```bash
-sudo apt install ./Phonect-*-Linux-x64.deb
+sudo apt install ./Phonect-*-Linux-amd64.deb
 ```
 
 If your phone is not detected on Linux, your user may need udev rules for
@@ -66,7 +66,7 @@ Every release includes `SHA256SUMS-*.txt` files. Compare the hash of your
 download, for example:
 
 ```bash
-sha256sum Phonect-*-Linux-x64.AppImage        # Linux
+sha256sum Phonect-*-Linux-x86_64.AppImage        # Linux
 shasum -a 256 Phonect-*-macOS-arm64.dmg       # macOS
 certutil -hashfile Phonect-Setup.exe SHA256   # Windows
 ```
