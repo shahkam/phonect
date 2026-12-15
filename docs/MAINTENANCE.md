@@ -34,5 +34,11 @@ checked continuously, not only at release time:
 - Screenshots in `docs/screenshots/` are regenerated from the real app with
   `npm run shots` whenever the interface changes.
 - No feature ships without tests for its core logic.
-- Mirroring uses Phonect's own proprietary engine (`engine-src/`); the
-  server jar is built in CI. adb is the user's system install.
+- Mirroring uses Phonect's own proprietary engine (`engine-src/`). The
+  committed `engine-src/dist/phonect-server.jar.b64` is the source of
+  truth for the server jar: CI and npm publish materialize the jar from
+  it (`scripts/prepare-publish.mjs`) instead of rebuilding Java, which
+  needs an Android SDK that runners do not reliably provide. After
+  changing the Java server, rebuild it locally
+  (`sh engine-src/build-server.sh`), run `npm run engine:embed`, and
+  commit the refreshed `.b64`. adb is the user's system install.

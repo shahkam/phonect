@@ -1,11 +1,21 @@
 # Installing Phonect
 
 Phonect runs on **Windows 10/11 (64-bit)**, **macOS** (Intel and Apple Silicon)
-and **Linux (64-bit)**. Mirroring uses Phonect's own proprietary engine —
-you do not need to install anything else.
+and **Linux (64-bit)**. Mirroring uses Phonect's own proprietary engine,
+which ships with the app. You also need **adb** (Android SDK
+Platform-Tools) installed and on your PATH:
+https://developer.android.com/tools/releases/platform-tools
 
 Download the latest build from the
-[Releases page](https://github.com/shahkam/phonect/releases/latest).
+[Releases page](https://github.com/shahkam/phonect/releases/latest),
+or install with npm (Node.js 18+):
+
+```bash
+npm install -g --allow-scripts=phonect,electron phonect
+phonect
+```
+
+The npm install also creates the Phonect app icon automatically.
 
 ## Windows
 
@@ -80,6 +90,6 @@ Package installers for your platform with `npm run dist`
 | Phone not listed | Re-plug the cable, unlock the phone, accept the **Allow USB debugging** prompt, then press refresh in Phonect. Try a data-capable cable. |
 | "Unauthorized" device | Revoke USB debugging authorizations in Developer options, reconnect, and tap **Allow** again. |
 | Wi-Fi connect fails | Phone and computer must share the same network. Re-check the IP and port shown under Wireless debugging; pair again if the port changed. |
-| Black screen / no video | Lower the resolution cap or switch the codec to H.264 in the Quality tab. |
-| No audio | Audio needs Android 11+. Make sure **Phone audio** is enabled before starting. |
-| Engine missing | Reinstall Phonect, or reinstall Phonect. |
+| Black screen / no video | Lower the resolution cap in the Quality tab and check the session log — the engine reports the exact capture error there. |
+| adb not found | Install Android SDK Platform-Tools and make sure `adb` is on your PATH (or set `PHONECT_ADB` to its full path), then restart Phonect. |
+| Engine server missing | Update/reinstall Phonect (`npm install -g --allow-scripts=phonect,electron phonect@latest`); the engine server ships inside the package. |

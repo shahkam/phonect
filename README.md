@@ -7,8 +7,9 @@
 **Your phone, on your desk.**
 
 Mirror and control your Android phone from Windows, macOS and Linux —
-low-latency video, real audio, mouse and keyboard control, clipboard sync,
-file transfer and recording, over USB or Wi-Fi.
+low-latency video in its own emulator window with a tools panel beside
+it, mouse and keyboard control, and file transfer, over USB or Wi-Fi.
+Mirroring is powered by Phonect's own proprietary engine.
 
 [![CI](https://github.com/shahkam/phonect/actions/workflows/ci.yml/badge.svg)](https://github.com/shahkam/phonect/actions/workflows/ci.yml)
 [![Daily checks](https://github.com/shahkam/phonect/actions/workflows/daily.yml/badge.svg)](https://github.com/shahkam/phonect/actions/workflows/daily.yml)
@@ -24,9 +25,12 @@ file transfer and recording, over USB or Wi-Fi.
 Requires [Node.js](https://nodejs.org) 18 or newer:
 
 ```bash
-npm install -g phonect
+npm install -g --allow-scripts=phonect,electron phonect
 phonect
 ```
+
+Installing also creates the Phonect app icon automatically
+(Start Menu on Windows, Applications on macOS, app launcher on Linux).
 
 Or run it without installing:
 
@@ -63,7 +67,7 @@ SHA-256 checksums are attached to every release as `SHA256SUMS-*.txt`.
 ```bash
 git clone https://github.com/shahkam/phonect.git
 cd phonect
-npm ci            # installs dependencies and fetches the engine
+npm ci            # installs dependencies (engine ships in the repo)
 npm start         # run the app
 ```
 
@@ -77,22 +81,36 @@ The interface is identical on every platform; only the native window frame diffe
 
 ## Features
 
-- **USB and Wi-Fi** connections, including Android 11+ wireless pairing with a 6-digit code
-- **Low-latency mirroring** up to 120 fps, H.264 / H.265 / AV1 codecs
-- **Phone audio** forwarded to your computer speakers
-- **Full control** — mouse, keyboard (standard, UHID and AOA modes), clipboard sync
-- **One-click tools** — screenshot, send files to the phone, install APKs,
-  type text, open links, Back / Home / Recents / volume / power keys
-- **Recording** to MP4/MKV while mirroring
-- **Presets** — Balanced, Quality, Performance and Gaming, plus fine-grained sliders
-- **Device details** — model, Android version and battery at a glance
-- **Update check** built in, settings remembered between launches
+- **Separate emulator window** — mirroring opens in its own window with
+  the phone's picture and touch control; the main window only shows
+  status and controls, never the video
+- **Tools panel beside the emulator** — rotate, power, volume,
+  brightness, GPS, Wi-Fi, airplane mode, Bluetooth, battery saver,
+  screenshot, fullscreen, quality, clipboard send, file send, APK
+  install, text typing and Back / Home / Recents
+- **Device frames** — six frame styles (Aurora, Slab, Island, Fold,
+  Tablet, Frameless) in five finishes, applied to the emulator window
+- **USB and Wi-Fi** connections, including Android 11+ wireless pairing
+  with a 6-digit code, and switching a USB phone to Wi-Fi
+- **Low-latency mirroring** with Phonect's own proprietary engine
+  (H.264), mouse/touch, scroll, keyboard and text control
+- **One-click tools** — screenshot, send files to the phone and install
+  APKs, with a progress dialog (percent, speed, ETA, cancel)
+- **Presets** — Balanced, Quality, Performance and Gaming, plus
+  resolution/bitrate/frame-rate sliders
+- **In-app update** — Phonect checks npm and GitHub Releases and can
+  install the new version itself, then restart to finish
+- **Instant open** — the window appears immediately; checks run in the
+  background with a small progress bar in the header
+- **Device details** — model, Android version and battery at a glance;
+  settings remembered between launches
 
 ## Quick start
 
 1. On the phone, enable **Developer options → USB debugging**.
 2. Plug the phone in with a USB cable (or connect over Wi-Fi from the app).
-3. Open Phonect, pick your phone and press **Start mirroring**.
+3. Open Phonect, pick your phone and press **Start mirroring** — the
+   emulator window opens with the tools panel beside it.
 
 Full instructions: [Installation guide](docs/INSTALL.md) ·
 [User guide](docs/USER_GUIDE.md)
