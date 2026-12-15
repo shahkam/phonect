@@ -43,3 +43,12 @@ test('emulator frame features render above video and models differ', () => {
   assert.match(css, /data-frame="tablet"\] \{\s*--fw: min/);
   assert.match(css, /\.phone \{\s*position: relative;/);
 });
+
+test('emulator window resizes to frame aspect (fold/tablet wider)', () => {
+  const main = read('src/main/main.js');
+  assert.match(main, /FRAME_RATIO = \{ fold: 0\.8, tablet: 0\.76 \}/);
+  assert.match(main, /function resizeEmulatorForFrame/);
+  assert.match(main, /resizeEmulatorForFrame\(saved\.deviceFrame\)/);
+  // stream resize must not shrink wide frames back to phone aspect
+  assert.match(main, /Math\.max\(w \/ h, FRAME_RATIO\[emuFrame\]/);
+});

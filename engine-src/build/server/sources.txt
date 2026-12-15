@@ -10,3 +10,4 @@
 /home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/OutboundQueue.java
 /home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/Protocol.java
 /home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/ServerLog.java
+/home/hatch/workspace/phonect/engine-src/server/src/main/java/com/phonect/engine/server/UhidKeyboard.java

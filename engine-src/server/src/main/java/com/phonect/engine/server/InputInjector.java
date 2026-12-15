@@ -54,6 +54,7 @@ final class InputInjector {
     private Method injectMethod;
     private boolean displayIdFailureLogged;
     private ClipboardSync clipboard;
+    private final UhidKeyboard uhidKeyboard = new UhidKeyboard();
     private long lastPasteLogMs;
     private long lastSkipLogMs;
 
@@ -334,16 +335,22 @@ final class InputInjector {
         final String chunk = pendingPaste.toString();
         pendingPaste.setLength(0);
         int chars = chunk.codePointCount(0, chunk.length());
-        // Primary path: real Unicode key-event injection
-        // (ACTION_MULTIPLE character string, VIRTUAL_KEYBOARD map) --
-        // normal typing like English, no clipboard, no paste toast.
+        // Primary path: UHID virtual keyboard with the Persian layout
+        // selected -- real keystrokes, normal typing like English, no
+        // clipboard, no paste toast. ACTION_MULTIPLE unicode events
+        // are deprecated and refused/dropped on modern Android
+        // (Xiaomi Android 15), so they are only a fallback.
+        if (uhidKeyboard.type(chunk)) {
+            diag("unicode chunk (" + chars + " chars) typed via UHID keyboard");
+            return 0;
+        }
         boolean accepted = injectUnicodeText(chunk);
         diag("unicode chunk (" + chars + " chars) via KeyEvent ACTION_MULTIPLE "
                 + (accepted ? "accepted" : "REFUSED"));
         if (accepted) {
             return 0;
         }
-        // Last fallback only when key-event injection is refused:
+        // Last fallback only when every key path is refused:
         // verified clipboard + Ctrl+V.
         ClipboardSync clip = clipboard;
         int result = clip == null ? ClipboardSync.PASTE_UNAVAILABLE
@@ -389,6 +396,11 @@ final class InputInjector {
                     InputDevice.SOURCE_KEYBOARD), INJECT_MODE_WAIT_FOR_FINISH) && ok;
         }
         return ok;
+    }
+
+    /** Releases the UHID keyboard device (session teardown). */
+    void close() {
+        uhidKeyboard.close();
     }
 
     /** Unicode string as one ACTION_MULTIPLE / KEYCODE_UNKNOWN event. */

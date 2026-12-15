@@ -51,3 +51,21 @@ test('unicode KeyEvent injection is primary, clipboard only fallback', () => {
   assert.match(src, /ACTION_MULTIPLE/);
   assert.match(src, /clipboard fallback/);
 });
+test('UHID keyboard is primary for Persian, clipboard last fallback', () => {
+  const src = read('engine-src/server/src/main/java/com/phonect/engine/server/InputInjector.java');
+  const uhidIdx = src.indexOf('uhidKeyboard.type(chunk)');
+  const keyIdx = src.indexOf('injectUnicodeText(chunk)');
+  const clipIdx = src.indexOf('clip.pasteText(chunk');
+  assert.ok(uhidIdx > 0 && keyIdx > uhidIdx && clipIdx > keyIdx,
+    'order: UHID -> ACTION_MULTIPLE -> clipboard');
+  const uhid = read('engine-src/server/src/main/java/com/phonect/engine/server/UhidKeyboard.java');
+  assert.match(uhid, /\/dev\/uhid/);
+  assert.match(uhid, /UHID_CREATE2 = 11/);
+  assert.match(uhid, /UHID_INPUT2 = 12/);
+  assert.match(uhid, /setCurrentKeyboardLayoutForInputDevice/);
+  assert.match(uhid, /persian/);
+  assert.match(uhid, /ISIRI 9147/);
+  // session teardown destroys the UHID device
+  assert.match(read('engine-src/server/src/main/java/com/phonect/engine/server/ClientSession.java'),
+    /injector\.close\(\)/);
+});

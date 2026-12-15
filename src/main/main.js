@@ -26,6 +26,11 @@ let panelDrawerOpen = false;
 let panelHideTimer = null;
 let emuWin = null;
 let emuSerial = null;
+let emuFrame = 'aurora';
+// Wide models need a wider emulator WINDOW: inside a portrait
+// stream-aspect window, fold/tablet CSS width clamps to the same
+// size as a phone and the frame change looks like nothing happened.
+const FRAME_RATIO = { fold: 0.8, tablet: 0.76 };
 let stoppingSession = false;
 const clipboardGuard = new ClipboardSyncGuard();
 let clipboardTimer = null;
@@ -310,12 +315,15 @@ function openEmulator(serial, settings, demo) {
   if (emuWin && !emuWin.isDestroyed()) {
     const cur = normalizeOptions({ ...readSettings(), ...(settings || {}) });
     emuWin.webContents.send('emulator:frame', { frame: cur.deviceFrame, finish: cur.frameFinish });
+    resizeEmulatorForFrame(cur.deviceFrame);
     emuWin.show(); emuWin.focus(); return Promise.resolve({ ok: true });
   }
   emuSerial = serial || null;
   const area = screen.getPrimaryDisplay().workArea;
   const height = Math.min(860, area.height - 40);
-  const width = Math.round(height * 0.46) + 28;
+  const startFrame = normalizeOptions({ ...readSettings(), ...(settings || {}) }).deviceFrame;
+  emuFrame = startFrame;
+  const width = Math.round(height * (FRAME_RATIO[startFrame] || 0.46)) + 28;
   emuWin = new BrowserWindow({
     width, height, minWidth: 260, minHeight: 420,
     show: false, backgroundColor: '#0c0f0e',
@@ -371,10 +379,30 @@ function resizeEmulatorForStream(w, h) {
   const area = screen.getDisplayMatching(emuWin.getBounds()).workArea;
   const landscape = w > h;
   let height = Math.min(landscape ? 560 : 880, area.height - 40);
-  let width = Math.round(height * (w / h)) + 28;
+  // Frame geometry wins over stream aspect for wide models; the
+  // canvas letterboxes (object-fit: contain) inside the frame.
+  let width = Math.round(height * Math.max(w / h, FRAME_RATIO[emuFrame] || 0)) + 28;
   if (width > area.width - 120) { width = area.width - 120; height = Math.round((width - 28) * (h / w)); }
   emuWin.setAspectRatio(width / height);
   const b = emuWin.getBounds();
+  emuWin.setBounds({ x: Math.max(area.x, Math.min(b.x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(b.y, area.y + area.height - height)), width, height });
+  positionPanel();
+}
+
+/** Resizes the emulator window to the selected frame model's aspect. */
+function resizeEmulatorForFrame(frame) {
+  emuFrame = frame || 'aurora';
+  if (!emuWin || emuWin.isDestroyed()) return;
+  const area = screen.getDisplayMatching(emuWin.getBounds()).workArea;
+  const b = emuWin.getBounds();
+  let height = Math.min(b.height, area.height - 40);
+  let width = Math.round(height * (FRAME_RATIO[emuFrame] || 0.46)) + 28;
+  if (width > area.width - 120) {
+    width = area.width - 120;
+    height = Math.round((width - 28) / (FRAME_RATIO[emuFrame] || 0.46));
+  }
+  emuWin.setAspectRatio(width / height);
   emuWin.setBounds({ x: Math.max(area.x, Math.min(b.x, area.x + area.width - width)),
     y: Math.max(area.y, Math.min(b.y, area.y + area.height - height)), width, height });
   positionPanel();
@@ -562,6 +590,7 @@ function registerIpc() {
     if (emuWin && !emuWin.isDestroyed()) {
       emuWin.webContents.send('emulator:frame', { frame: saved.deviceFrame, finish: saved.frameFinish });
     }
+    resizeEmulatorForFrame(saved.deviceFrame);
     return { ok: true, frame: saved.deviceFrame, finish: saved.frameFinish };
   });
   ipcMain.handle('session:info', () => (ownEngine ? ownEngine.info() : { running: false }));
@@ -636,6 +665,7 @@ function registerIpc() {
     if (emuWin && !emuWin.isDestroyed()) {
       emuWin.webContents.send('emulator:frame', { frame: saved.deviceFrame, finish: saved.frameFinish });
     }
+    if (saved.deviceFrame !== emuFrame) resizeEmulatorForFrame(saved.deviceFrame);
     return saved;
   });
 

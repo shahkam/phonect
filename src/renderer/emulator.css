@@ -12,12 +12,13 @@ body.emulator-body {
 body.emulator-body .phone {
   position: relative;
   --fw: calc(100vw - 28px); --fh: calc(100vh - 28px);
-  --fr: 44px; --bezel: 10px;
+  --fr: 44px; --bezel: 14px;
   width: var(--fw); height: var(--fh); flex: none;
+  border: 2px solid var(--frame-edge);
   transition: width .35s ease, height .35s ease, border-radius .35s ease, padding .35s ease;
 }
-body.emulator-body .phone[data-frame="slab"] { --fr: 18px; --bezel: 7px; }
-body.emulator-body .phone[data-frame="island"] { --fr: 56px; --bezel: 9px; }
+body.emulator-body .phone[data-frame="slab"] { --fr: 18px; --bezel: 10px; }
+body.emulator-body .phone[data-frame="island"] { --fr: 56px; --bezel: 12px; }
 body.emulator-body .phone[data-frame="fold"] {
   --fw: min(calc(100vw - 28px), calc((100vh - 28px) * 0.8));
   --fr: 30px; --bezel: 9px;

@@ -393,6 +393,7 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
         if (clipboardSync != null) clipboardSync.stop();
         ServerLog.clearSink(this);
         injector.cancelTouch();
+        injector.close();
         synchronized (pipelineLock) {
             EncoderPipeline current = pipeline;
             pipeline = null;
