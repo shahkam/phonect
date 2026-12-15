@@ -52,7 +52,59 @@ function ensureElectron() {
   }
 }
 
+function createLauncher() {
+  if (process.env.PHONECT_SKIP_ICON === '1' || process.env.CI) return;
+  try {
+    const home = process.env.HOME || process.env.USERPROFILE;
+    if (!home) return;
+    const binJs = path.join(root, 'bin', 'phonect.js');
+    const icon = path.join(root, 'assets', 'icon.png');
+    if (process.platform === 'linux') {
+      const dir = path.join(home, '.local', 'share', 'applications');
+      fs.mkdirSync(dir, { recursive: true });
+      const entry = [
+        '[Desktop Entry]', 'Type=Application', 'Name=Phonect',
+        'Comment=Mirror and control your Android phone',
+        `Exec=${process.execPath} ${binJs}`,
+        fs.existsSync(icon) ? `Icon=${icon}` : 'Icon=phone',
+        'Terminal=false', 'Categories=Utility;', 'StartupWMClass=Phonect', ''
+      ].join('\n');
+      const file = path.join(dir, 'phonect.desktop');
+      fs.writeFileSync(file, entry);
+      fs.chmodSync(file, 0o755);
+      console.log('Phonect: app icon created in your applications list.');
+    } else if (process.platform === 'win32') {
+      const startMenu = path.join(process.env.APPDATA || home,
+        'Microsoft', 'Windows', 'Start Menu', 'Programs');
+      fs.mkdirSync(startMenu, { recursive: true });
+      const lnk = path.join(startMenu, 'Phonect.lnk');
+      const ps = `$s=(New-Object -ComObject WScript.Shell).CreateShortcut('${lnk}');` +
+        `$s.TargetPath='${process.execPath}';$s.Arguments='"${binJs}"';` +
+        (fs.existsSync(icon) ? `$s.IconLocation='${icon}';` : '') + '$s.Save()';
+      spawnSync('powershell', ['-NoProfile', '-Command', ps], { stdio: 'ignore' });
+      console.log('Phonect: Start Menu shortcut created.');
+    } else if (process.platform === 'darwin') {
+      const appDir = path.join(home, 'Applications', 'Phonect.app', 'Contents', 'MacOS');
+      fs.mkdirSync(appDir, { recursive: true });
+      const launcher = path.join(appDir, 'Phonect');
+      fs.writeFileSync(launcher,
+        `#!/bin/sh\nexec "${process.execPath}" "${binJs}" "$@"\n`);
+      fs.chmodSync(launcher, 0o755);
+      fs.writeFileSync(path.join(home, 'Applications', 'Phonect.app', 'Contents', 'Info.plist'),
+        '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>' +
+        '<key>CFBundleExecutable</key><string>Phonect</string>' +
+        '<key>CFBundleName</key><string>Phonect</string>' +
+        '<key>CFBundleIdentifier</key><string>com.phonect.app</string>' +
+        '</dict></plist>\n');
+      console.log('Phonect: app created in ~/Applications.');
+    }
+  } catch (e) {
+    console.warn('Phonect: could not create app icon (' + e.message + '); run `phonect` from a terminal.');
+  }
+}
+
 ensureElectron();
+createLauncher();
 
 if (process.env.PHONECT_SKIP_ENGINE === '1') {
   console.log('Phonect: skipping engine download (PHONECT_SKIP_ENGINE=1).');

@@ -8,7 +8,7 @@
   },
   "build": {
     "appId": "com.phonect.app",
-    "copyright": "Copyright © 2026 Mohammad Reza Hosseini",
+    "copyright": "Copyright \u00a9 2026 Mohammad Reza Hosseini",
     "deb": {
       "afterInstall": "build-resources/after-install.sh",
       "afterRemove": "build-resources/after-remove.sh"
@@ -170,5 +170,5 @@
     "start": "electron .",
     "test": "node --test"
   },
-  "version": "1.1.0"
+  "version": "1.1.1"
 }
