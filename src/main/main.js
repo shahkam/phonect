@@ -147,7 +147,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
     query: demo ? { demo, ...(process.env.PHONECT_FRAME ? { frame: process.env.PHONECT_FRAME } : {}),
       ...(process.env.PHONECT_LIVE ? { live: '1' } : {}),
-      ...(process.env.PHONECT_PROGRESS_DEMO ? { progress: 'demo' } : {}) } : {}
+      ...(process.env.PHONECT_PROGRESS_DEMO ? { progress: process.env.PHONECT_PROGRESS_DEMO } : {}) } : {}
   });
   win.webContents.on('render-process-gone', (_e, details) =>
     logLine(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`));
@@ -240,10 +240,10 @@ let progressSeq = 0;
 function sendProgress(data) {
   if (win && !win.isDestroyed()) win.webContents.send('progress:event', data);
 }
-function startProgress(title, detail) {
-  const op = { id: ++progressSeq, title, startedAt: Date.now(), child: null, canceled: false };
+function startProgress(title, detail, kind) {
+  const op = { id: ++progressSeq, title, kind: kind || 'task', startedAt: Date.now(), child: null, canceled: false };
   activeProgress = op;
-  sendProgress({ id: op.id, state: 'start', title, detail: detail || '',
+  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update', state: 'start', title, detail: detail || '',
     received: 0, total: null, percent: null, speedBps: null, etaSec: null, cancellable: true });
   return op;
 }
@@ -251,7 +251,7 @@ function updateProgress(op, patch) {
   if (!op || activeProgress !== op) return;
   const snap = progressSnapshot({ received: patch.received || 0, total: patch.total || null,
     startedAt: op.startedAt });
-  sendProgress({ id: op.id, state: 'progress', title: patch.title || op.title,
+  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update', state: 'progress', title: patch.title || op.title,
     detail: patch.detail || '', received: snap.received, total: snap.total,
     percent: patch.percent != null ? patch.percent : snap.percent,
     speedBps: patch.speedBps != null ? patch.speedBps : snap.speedBps,
@@ -260,10 +260,15 @@ function updateProgress(op, patch) {
 function finishProgress(op, state, message) {
   if (!op || activeProgress !== op) return;
   activeProgress = null;
-  sendProgress({ id: op.id, state, title: op.title, detail: message || '',
+  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update', state, title: op.title, detail: message || '',
     percent: state === 'done' ? 100 : null, cancellable: false });
 }
 
+async function withProgress(title, detail, kind, fn) {
+  const op = startProgress(title, detail, kind);
+  try { const r = await fn(op); finishProgress(op, op.canceled ? 'canceled' : 'done', ''); return r; }
+  catch (e) { finishProgress(op, 'error', e.message); throw e; }
+}
 function registerIpc() {
   const send = (data) => {
     if (data && (data.type === 'closed' || data.type === 'error')) closePanel();
@@ -279,9 +284,9 @@ function registerIpc() {
     }
     return { ok: false };
   });
-  ipcMain.handle('devices:list', () => engine.listDevices());
-  ipcMain.handle('devices:connect', (_e, host, port) => engine.connectWifi(host, port));
-  ipcMain.handle('devices:pair', (_e, host, port, code) => engine.pairWifi(host, port, code));
+  ipcMain.handle('devices:list', () => withProgress('Scanning for devices', 'Looking for phones…', 'scan', () => engine.listDevices()));
+  ipcMain.handle('devices:connect', (_e, host, port) => withProgress('Connecting over Wi-Fi', `${host}:${port}`, 'connect', () => engine.connectWifi(host, port)));
+  ipcMain.handle('devices:pair', (_e, host, port, code) => withProgress('Pairing phone', `${host}:${port}`, 'connect', () => engine.pairWifi(host, port, code)));
   ipcMain.handle('devices:disconnect', (_e, serial) => engine.disconnect(serial));
   ipcMain.handle('devices:tcpip', (_e, serial, port) => engine.enableTcpip(serial, port));
   // Mirroring uses Phonect's own proprietary engine only — no
@@ -290,7 +295,7 @@ function registerIpc() {
   ipcMain.handle('session:start', async (_e, serial, options) => {
     if (!ownEngine) ownEngine = new OwnEngineSession({ app, adbPath: engine.adb, log: logLine });
     send({ type: 'status', message: 'Starting Phonect engine…' });
-    const res = await ownEngine.start(serial, options, send);
+    const res = await withProgress('Starting mirroring', 'Sending Phonect server to phone…', 'session', () => ownEngine.start(serial, options, send));
     if (res.ok) { openPanel(serial); return { ...res, inApp: true }; }
     const message = `Phonect engine could not start: ${res.error}. ` +
       'Check the phone connection and USB debugging, then try again. Details are in the session log.';
@@ -307,7 +312,7 @@ function registerIpc() {
   ipcMain.handle('device:key', (_e, serial, name) => engine.key(serial, name));
   ipcMain.handle('device:text', (_e, serial, text) => engine.sendText(serial, text));
   ipcMain.handle('device:url', (_e, serial, url) => engine.openUrl(serial, url));
-  ipcMain.handle('device:reboot', (_e, serial, mode) => engine.reboot(serial, mode));
+  ipcMain.handle('device:reboot', (_e, serial, mode) => withProgress('Restarting phone', mode || '', 'task', () => engine.reboot(serial, mode)));
   ipcMain.handle('device:tool', (_e, serial, action, value) => engine.tool(serial, action, value));
   ipcMain.handle('app:window', (_e, action) => {
     if (!win) return { ok: false };
@@ -333,7 +338,7 @@ function registerIpc() {
       filters: [{ name: 'PNG image', extensions: ['png'] }]
     });
     if (canceled || !filePath) return { ok: false, canceled: true };
-    const res = await engine.screenshot(serial, filePath);
+    const res = await withProgress('Saving screenshot', filePath, 'task', () => engine.screenshot(serial, filePath));
     if (res.ok) shell.showItemInFolder(filePath);
     return res;
   });
@@ -408,6 +413,7 @@ function registerIpc() {
   }));
 
   ipcMain.handle('app:update', async () => {
+    const op = startProgress('Checking for updates', 'Contacting npm and GitHub…', 'update');
     const sources = [
       fetch('https://registry.npmjs.org/phonect/latest', { headers: { accept: 'application/json', 'user-agent': 'Phonect' } })
         .then(async (r) => (r.ok ? (await r.json()).version : null)).catch(() => null),
@@ -415,6 +421,7 @@ function registerIpc() {
         .then(async (r) => (r.ok ? (await r.json()).tag_name : null)).catch(() => null)
     ];
     const latest = pickLatest(await Promise.all(sources));
+    finishProgress(op, latest ? 'done' : 'error', latest ? '' : 'Could not reach npm or GitHub');
     if (!latest) return { ok: false, error: 'Could not reach npm or GitHub' };
     return {
       ok: true, current: app.getVersion(), latest,

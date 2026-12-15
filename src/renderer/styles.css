@@ -509,3 +509,12 @@ body.live .stage-copy .feature-strip { display: none; }
   color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums;
 }
 .progress-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; }
+
+/* Update progress in header — closable, non-blocking */
+.topbar { flex-wrap: wrap; }
+.update-banner { flex-basis: 100%; display: flex; align-items: center; gap: 14px; margin-top: 10px; padding: 10px 14px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 14px; }
+.update-banner-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.update-banner-text span { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.update-banner-track { width: 180px; height: 7px; border-radius: 999px; background: var(--bg-2); border: 1px solid var(--line); overflow: hidden; flex: none; }
+.update-banner-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width .25s ease; }
+.update-banner-fill.indeterminate { width: 35% !important; animation: progress-slide 1.1s ease-in-out infinite; }

@@ -33,6 +33,12 @@
     <button id="updateBtn" class="ghost" type="button">Check for updates</button>
     <button id="githubBtn" class="ghost" type="button">GitHub</button>
   </div>
+  <div id="updateBanner" class="update-banner hidden" role="status">
+    <div class="update-banner-text"><strong id="updateBannerTitle">Update</strong><span id="updateBannerDetail"></span></div>
+    <div class="update-banner-track"><div id="updateBannerFill" class="update-banner-fill indeterminate"></div></div>
+    <button id="updateBannerAction" class="primary small hidden" type="button">Update</button>
+    <button id="updateBannerClose" class="icon-btn" type="button" title="Close" aria-label="Close update notice">✕</button>
+  </div>
 </header>
 
 <main class="layout">

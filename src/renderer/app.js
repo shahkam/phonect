@@ -58,13 +58,22 @@ function renderProgress(ev) {
     if (ev.detail) log(ev.detail);
     setTimeout(() => {
       bar.classList.add('hidden'); overlay.classList.add('hidden');
+      if (ev.kind === 'update' && ev.state === 'done') $('updateBannerFill').classList.remove('indeterminate'), $('updateBannerFill').style.width = '100%';
       progressUi.activeId = null; progressUi.dialogHidden = false;
     }, ev.state === 'done' ? 650 : 250);
     return;
   }
   progressUi.activeId = ev.id;
   bar.classList.remove('hidden');
-  if (!progressUi.dialogHidden) overlay.classList.remove('hidden');
+  if (ev.kind === 'update') {
+    const banner = $('updateBanner');
+    banner.classList.remove('hidden');
+    $('updateBannerTitle').textContent = ev.title || 'Checking for updates';
+    $('updateBannerDetail').textContent = ev.detail || '';
+    const bf = $('updateBannerFill');
+    bf.classList.toggle('indeterminate', ev.percent == null);
+    bf.style.width = ev.percent == null ? '' : `${ev.percent}%`;
+  } else if (!progressUi.dialogHidden) overlay.classList.remove('hidden');
   $('progressTitle').textContent = ev.title || 'Working…';
   $('progressDetail').textContent = ev.detail || '';
   const indeterminate = ev.percent == null;
@@ -427,13 +436,23 @@ function bind() {
   $('githubBtn').addEventListener('click', () => api.openExternal('https://github.com/shahkam/phonect'));
   $('releasesBtn').addEventListener('click', () => api.openExternal('https://github.com/shahkam/phonect/releases'));
   $('issuesBtn').addEventListener('click', () => api.openExternal('https://github.com/shahkam/phonect/issues'));
+  $('updateBannerClose').addEventListener('click', () => $('updateBanner').classList.add('hidden'));
   $('updateBtn').addEventListener('click', async () => {
-    if (demo) { toast('Phonect 1.0.0 is the latest version'); return; }
-    toast('Checking for updates…');
+    const banner = $('updateBanner');
+    banner.classList.remove('hidden');
+    $('updateBannerTitle').textContent = 'Checking for updates';
+    $('updateBannerDetail').textContent = 'Contacting npm and GitHub…';
+    $('updateBannerAction').classList.add('hidden');
+    if (demo) { $('updateBannerTitle').textContent = 'Phonect is up to date'; $('updateBannerDetail').textContent = ''; return; }
     const res = await api.checkUpdate();
-    if (!res.ok) toast(`Update check failed: ${res.error}`, true);
-    else if (res.updateAvailable) { toast(`Phonect ${res.latest} is available — update: ${res.installCommand}`); api.openExternal(res.url); }
-    else toast(`Phonect ${res.current} is up to date`);
+    if (!res.ok) { $('updateBannerTitle').textContent = 'Update check failed'; $('updateBannerDetail').textContent = res.error; }
+    else if (res.updateAvailable) {
+      $('updateBannerTitle').textContent = `Phonect ${res.latest} is available`;
+      $('updateBannerDetail').textContent = res.installCommand;
+      const act = $('updateBannerAction');
+      act.classList.remove('hidden');
+      act.onclick = () => api.openExternal(res.url);
+    } else { $('updateBannerTitle').textContent = `Phonect ${res.current} is up to date`; $('updateBannerDetail').textContent = ''; }
   });
 
   $('progressCancelBtn').addEventListener('click', async () => {
@@ -449,6 +468,9 @@ function bind() {
     if (progressUi.activeId != null) $('progressOverlay').classList.remove('hidden');
   });
   if (api.onProgress) api.onProgress(renderProgress);
+  if (params.get('progress') === 'update') {
+    renderProgress({ id: 2, kind: 'update', closable: true, state: 'progress', title: 'Checking for updates', detail: 'Contacting npm and GitHub…', percent: null, cancellable: false });
+  }
   if (params.get('progress') === 'demo') {
     renderProgress({ id: 1, state: 'progress', title: 'Sending files to phone',
       detail: 'video.mp4', received: 7.7 * 1048576, total: 12.4 * 1048576,
