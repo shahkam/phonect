@@ -534,11 +534,13 @@ test('typed Unicode text is coalesced into one packet, flushed before keys', asy
   // One call per keystroke, as the renderer sends them.
   for (const ch of 'سلام') assert.equal(client.sendText(ch), true);
   assert.equal(socket.writes.length, 0, 'still coalescing');
-  await sleep(60); // batch window (35ms) expires
+  await sleep(60); // unicode idle window is 150ms: not flushed yet
+  assert.equal(socket.writes.length, 0, 'word still batching, no per-key paste');
+  client.sendText(' '); // word boundary flushes the whole batch once
   let sent = new FrameParser().push(Buffer.concat(socket.writes));
   assert.equal(sent.length, 1, 'one TEXT packet for the whole word');
   assert.equal(sent[0].type, TYPE.TEXT);
-  assert.equal(sent[0].payload.toString('utf8'), 'سلام');
+  assert.equal(sent[0].payload.toString('utf8'), 'سلام ');
 
   // A following key flushes pending text first, preserving order.
   socket.writes.length = 0;

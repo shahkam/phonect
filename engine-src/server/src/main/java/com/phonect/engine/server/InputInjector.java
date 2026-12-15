@@ -238,11 +238,10 @@ final class InputInjector {
     /**
      * Types text in order. Characters the virtual keyboard map can
      * produce go as real key events; runs it cannot (Persian/Arabic,
-     * CJK, emoji, most non-Latin scripts) go through the clipboard:
-     * set clip, inject KEYCODE_PASTE, restore the previous clip. That
-     * is the only reliable way to enter arbitrary Unicode into another
-     * app from the shell user -- KeyEvent.ACTION_MULTIPLE character
-     * strings are ignored by most modern editors/IMEs.
+     * CJK, emoji, most non-Latin scripts) go as Unicode key events
+     * (ACTION_MULTIPLE character string) -- normal typing, no
+     * clipboard and no paste toast. Verified clipboard + Ctrl+V is
+     * only the last fallback if key-event injection is refused.
      *
      * <p>Segments are flushed in original order, so mixed text like
      * "hello \u0633\u0644\u0627\u0645 123" lands exactly as typed. The host
@@ -335,6 +334,17 @@ final class InputInjector {
         final String chunk = pendingPaste.toString();
         pendingPaste.setLength(0);
         int chars = chunk.codePointCount(0, chunk.length());
+        // Primary path: real Unicode key-event injection
+        // (ACTION_MULTIPLE character string, VIRTUAL_KEYBOARD map) --
+        // normal typing like English, no clipboard, no paste toast.
+        boolean accepted = injectUnicodeText(chunk);
+        diag("unicode chunk (" + chars + " chars) via KeyEvent ACTION_MULTIPLE "
+                + (accepted ? "accepted" : "REFUSED"));
+        if (accepted) {
+            return 0;
+        }
+        // Last fallback only when key-event injection is refused:
+        // verified clipboard + Ctrl+V.
         ClipboardSync clip = clipboard;
         int result = clip == null ? ClipboardSync.PASTE_UNAVAILABLE
                 : clip.pasteText(chunk, new ClipboardSync.PasteAction() {
@@ -342,17 +352,8 @@ final class InputInjector {
                         return injectCtrlV();
                     }
                 });
-        if (result == ClipboardSync.PASTE_OK) {
-            diag("unicode chunk (" + chars + " chars) via verified clipboard + Ctrl+V");
-            return 0;
-        }
-        // Clipboard write blocked/unverifiable (MIUI) or unavailable:
-        // ACTION_MULTIPLE unicode string event -- no clipboard involved.
-        boolean accepted = injectUnicodeText(chunk);
-        diag("unicode chunk (" + chars + " chars) clipboard result=" + result
-                + ", ACTION_MULTIPLE fallback "
-                + (accepted ? "accepted" : "REFUSED"));
-        return accepted ? 0 : chars;
+        diag("unicode chunk (" + chars + " chars) clipboard fallback result=" + result);
+        return result == ClipboardSync.PASTE_OK ? 0 : chars;
     }
 
     /**

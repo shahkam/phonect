@@ -38,7 +38,7 @@ const ICONS = {
   stop: '<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/>'
 };
 
-const emuState = { rotation: 0, wifi: true, airplane: false, bluetooth: true, batterySaver: false, muted: false };
+const emuState = { rotationLocked: false, wifi: true, airplane: false, bluetooth: true, batterySaver: false, muted: false };
 let settings = null;
 let presets = {};
 
@@ -96,10 +96,15 @@ async function saveSettings(patch) {
 }
 
 const TOOLS = [
-  { id: 'rotate', icon: 'rotate', tip: 'Rotate screen', run: async (btn) => {
-      emuState.rotation = (emuState.rotation + 1) % 4;
-      btn.classList.toggle('on', emuState.rotation !== 0);
-      await runTool(`Rotation ${emuState.rotation * 90}°`, 'rotate', emuState.rotation);
+  { id: 'rotate', icon: 'rotate', tip: 'Rotate / auto-rotate toggle', run: async (btn) => {
+      const next = !emuState.rotationLocked;
+      const res = await runTool(next ? 'Rotation locked (landscape)' : 'Auto-rotate on (portrait)',
+        'rotate', next ? 1 : 'auto');
+      if (res && res.ok) {
+        emuState.rotationLocked = next;
+        btn.classList.toggle('on', next);
+        btn.setAttribute('aria-pressed', String(next));
+      }
   } },
   { id: 'power', icon: 'power', tip: 'Power', run: () => act('Power', () => api.key(serial, 'power')) },
   'sep',

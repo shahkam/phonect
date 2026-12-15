@@ -31,12 +31,12 @@ final class ClipboardSync {
     // the paste key lands, and the target app a beat to read it before
     // the previous clip is restored. Injection is asynchronous, so
     // restoring immediately could paste the old value instead.
-    private static final long PASTE_SETTLE_MS = 80L;
+    private static final long PASTE_SETTLE_MS = 30L;
     // MIUI/HyperOS dispatch of an injected paste can lag well past the
     // old 140 ms; restoring before the target reads the clip pastes the
     // previous value (or nothing). The paste keys themselves are now
     // injected wait-for-finish, and this is the extra margin.
-    private static final long PASTE_READ_MS = 350L;
+    private static final long PASTE_READ_MS = 150L;
 
     /** pasteText outcomes, so the caller can pick a fallback strategy. */
     static final int PASTE_OK = 0;           // clip verified, paste sent

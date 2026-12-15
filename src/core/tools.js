@@ -14,6 +14,13 @@ function buildToolArgs(serial, action, value) {
   const shell = (...args) => ({ args: ['-s', serial, 'shell', ...args] });
   switch (action) {
     case 'rotate': {
+      // Toggle: numeric value locks that rotation; 'auto'/null/false
+      // deactivates the lock, returning to portrait + auto-rotate.
+      if (value === 'auto' || value == null || value === false) {
+        return { args: ['-s', serial, 'shell',
+          'settings put system user_rotation 0; ' +
+          'settings put system accelerometer_rotation 1'] };
+      }
       const rot = clamp(value, 0, 3, 0);
       return { args: ['-s', serial, 'shell',
         'settings put system accelerometer_rotation 0; ' +

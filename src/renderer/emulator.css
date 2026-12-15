@@ -1,5 +1,8 @@
 /* Separate emulator window: device frame + video fill the window.
-   The main window never shows video. */
+   The main window never shows video.
+   Frame models must stay visually distinct here: the canvas sits
+   BELOW the camera/island/hinge overlays, and each model gets its
+   own radius/bezel/width instead of one shared size. */
 html, body.emulator-body { height: 100%; }
 body.emulator-body {
   margin: 0; display: flex; align-items: center; justify-content: center;
@@ -7,22 +10,43 @@ body.emulator-body {
   overflow: hidden; user-select: none;
 }
 body.emulator-body .phone {
+  position: relative;
   --fw: calc(100vw - 28px); --fh: calc(100vh - 28px);
+  --fr: 44px; --bezel: 10px;
   width: var(--fw); height: var(--fh); flex: none;
+  transition: width .35s ease, height .35s ease, border-radius .35s ease, padding .35s ease;
 }
-body.emulator-body .phone[data-frame="slab"],
-body.emulator-body .phone[data-frame="island"],
-body.emulator-body .phone[data-frame="fold"],
-body.emulator-body .phone[data-frame="tablet"],
+body.emulator-body .phone[data-frame="slab"] { --fr: 18px; --bezel: 7px; }
+body.emulator-body .phone[data-frame="island"] { --fr: 56px; --bezel: 9px; }
+body.emulator-body .phone[data-frame="fold"] {
+  --fw: min(calc(100vw - 28px), calc((100vh - 28px) * 0.8));
+  --fr: 30px; --bezel: 9px;
+}
+body.emulator-body .phone[data-frame="tablet"] {
+  --fw: min(calc(100vw - 28px), calc((100vh - 28px) * 0.76));
+  --fr: 28px; --bezel: 17px;
+}
 body.emulator-body .phone[data-frame="frameless"] {
-  --fw: calc(100vw - 28px); --fh: calc(100vh - 28px);
+  --fr: 24px; --bezel: 2px; border-color: rgba(255,255,255,.35);
+  box-shadow: 0 26px 54px rgba(0,0,0,.58);
 }
 body.emulator-body .phone-screen { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; }
 #emuCanvas {
   position: absolute; inset: 0; width: 100%; height: 100%;
-  object-fit: contain; background: #000; z-index: 5;
+  object-fit: contain; background: #000; z-index: 1;
   touch-action: none; outline: none; cursor: pointer;
 }
+/* Frame features render ABOVE the video, never under the canvas. */
+body.emulator-body .frame-glare { z-index: 2; pointer-events: none; }
+body.emulator-body .frame-hinge { z-index: 3; pointer-events: none; }
+body.emulator-body .frame-camera, body.emulator-body .frame-island { z-index: 4; pointer-events: none; }
+body.emulator-body .frame-camera { top: 16px; width: 18px; height: 18px; }
+body.emulator-body .phone[data-frame="slab"] .frame-camera { top: 13px; width: 14px; height: 14px; }
+body.emulator-body .phone[data-frame="fold"] .frame-camera { top: 16px; width: 15px; height: 15px; }
+body.emulator-body .phone[data-frame="tablet"] .frame-camera { top: 50%; width: 12px; height: 12px; }
+body.emulator-body .frame-island { top: 15px; width: 34%; min-width: 92px; height: 27px; }
+body.emulator-body .frame-island .lens { width: 13px; height: 13px; right: 13px; }
+body.emulator-body .frame-btn { z-index: 2; width: 4px; }
 .emu-status {
   position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
   z-index: 6; padding: 6px 14px; border-radius: 999px; white-space: nowrap;

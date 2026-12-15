@@ -35,3 +35,19 @@ test('renderer forwards IME composition text', () => {
   assert.match(src, /compositionend/);
   assert.match(src, /isComposing/);
 });
+test('unicode typing batches per word, paste delays trimmed', () => {
+  const host = read('engine-src/host/client.js');
+  assert.match(host, /unicode \? 150 : 35/);
+  assert.match(host, /600 - waited/);
+  const clip = read('engine-src/server/src/main/java/com/phonect/engine/server/ClipboardSync.java');
+  assert.match(clip, /PASTE_SETTLE_MS = 30L/);
+  assert.match(clip, /PASTE_READ_MS = 150L/);
+});
+test('unicode KeyEvent injection is primary, clipboard only fallback', () => {
+  const src = read('engine-src/server/src/main/java/com/phonect/engine/server/InputInjector.java');
+  const keyIdx = src.indexOf('injectUnicodeText(chunk)');
+  const clipIdx = src.indexOf('clip.pasteText(chunk');
+  assert.ok(keyIdx > 0 && clipIdx > keyIdx, 'KeyEvent before clipboard');
+  assert.match(src, /ACTION_MULTIPLE/);
+  assert.match(src, /clipboard fallback/);
+});

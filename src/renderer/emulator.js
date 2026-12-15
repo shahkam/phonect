@@ -9,12 +9,24 @@ const canvas = document.getElementById('emuCanvas');
 const statusEl = document.getElementById('emuStatus');
 const ctx = canvas.getContext('2d');
 
+const FRAMES = ['aurora', 'slab', 'island', 'fold', 'tablet', 'frameless'];
+const FINISHES = ['graphite', 'sage', 'sand', 'sky', 'blush'];
 function applyFrame(frame, finish) {
-  if (frame) phone.dataset.frame = frame;
-  if (finish) phone.dataset.finish = finish;
+  if (FRAMES.includes(frame)) phone.dataset.frame = frame;
+  if (FINISHES.includes(finish)) phone.dataset.finish = finish;
 }
 applyFrame(params.get('frame') || 'aurora', params.get('finish') || 'graphite');
 if (api.onEmulatorFrame) api.onEmulatorFrame(({ frame, finish }) => applyFrame(frame, finish));
+if (params.get('demo')) { // screenshot/demo wallpaper so frame features are visible over "video"
+  canvas.width = 576; canvas.height = 1280;
+  const g = ctx.createLinearGradient(0, 0, 576, 1280);
+  g.addColorStop(0, '#1d4a3a'); g.addColorStop(.55, '#123524'); g.addColorStop(1, '#0a1f16');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 576, 1280);
+  ctx.fillStyle = 'rgba(200,241,105,.85)'; ctx.beginPath(); ctx.arc(288, 430, 120, 0, 7); ctx.fill();
+  ctx.fillStyle = '#eef3ec'; ctx.font = '700 92px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText('09:41', 288, 760); ctx.font = '500 34px system-ui'; ctx.fillText('Phonect demo', 288, 820);
+  setStatus('');
+}
 
 function setStatus(text) {
   statusEl.textContent = text || '';

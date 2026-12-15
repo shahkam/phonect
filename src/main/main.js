@@ -307,7 +307,11 @@ function closePanel() {
    panel docks beside this window and follows it. Closing this window
    stops the session. */
 function openEmulator(serial, settings, demo) {
-  if (emuWin && !emuWin.isDestroyed()) { emuWin.show(); emuWin.focus(); return Promise.resolve({ ok: true }); }
+  if (emuWin && !emuWin.isDestroyed()) {
+    const cur = normalizeOptions({ ...readSettings(), ...(settings || {}) });
+    emuWin.webContents.send('emulator:frame', { frame: cur.deviceFrame, finish: cur.frameFinish });
+    emuWin.show(); emuWin.focus(); return Promise.resolve({ ok: true });
+  }
   emuSerial = serial || null;
   const area = screen.getPrimaryDisplay().workArea;
   const height = Math.min(860, area.height - 40);
@@ -324,7 +328,9 @@ function openEmulator(serial, settings, demo) {
     }
   });
   emuWin.setAspectRatio(width / height);
-  const s = settings || readSettings();
+  const s = normalizeOptions({ ...readSettings(), ...(settings || {}),
+    ...(demo && process.env.PHONECT_FRAME ? { deviceFrame: process.env.PHONECT_FRAME } : {}),
+    ...(demo && process.env.PHONECT_FINISH ? { frameFinish: process.env.PHONECT_FINISH } : {}) });
   const loaded = new Promise((resolve) => emuWin.webContents.once('did-finish-load', resolve));
   emuWin.loadFile(path.join(__dirname, '..', 'renderer', 'emulator.html'), {
     query: { frame: s.deviceFrame || 'aurora', finish: s.frameFinish || 'graphite',
@@ -550,8 +556,13 @@ function registerIpc() {
     return res;
   });
   ipcMain.handle('emulator:frame', (_e, frame, finish) => {
-    if (emuWin && !emuWin.isDestroyed()) emuWin.webContents.send('emulator:frame', { frame, finish });
-    return { ok: true };
+    // Main process is the source of truth: validate + persist, then
+    // live-forward the normalized values to the emulator window.
+    const saved = writeSettings({ ...readSettings(), deviceFrame: frame, frameFinish: finish });
+    if (emuWin && !emuWin.isDestroyed()) {
+      emuWin.webContents.send('emulator:frame', { frame: saved.deviceFrame, finish: saved.frameFinish });
+    }
+    return { ok: true, frame: saved.deviceFrame, finish: saved.frameFinish };
   });
   ipcMain.handle('session:info', () => (ownEngine ? ownEngine.info() : { running: false }));
   ipcMain.handle('own:control', (_e, msg) => (ownEngine ? ownEngine.control(msg) : { ok: false, error: 'No Phonect engine session.' }));
@@ -620,7 +631,13 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle('settings:get', () => ({ settings: readSettings(), presets: PRESETS }));
-  ipcMain.handle('settings:set', (_e, settings) => writeSettings(settings));
+  ipcMain.handle('settings:set', (_e, settings) => {
+    const saved = writeSettings(settings);
+    if (emuWin && !emuWin.isDestroyed()) {
+      emuWin.webContents.send('emulator:frame', { frame: saved.deviceFrame, finish: saved.frameFinish });
+    }
+    return saved;
+  });
 
   ipcMain.handle('device:screenshot', async (_e, serial) => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');

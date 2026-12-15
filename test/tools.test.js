@@ -21,3 +21,15 @@ test('gps works on emulator serials only, honestly refused on real phones', () =
 test('unknown tool is an error, never faked', () => {
   assert.ok(buildToolArgs('abc', 'teleport').error);
 });
+test('rotate auto deactivates lock: portrait + accelerometer back on', () => {
+  for (const v of ['auto', null, false]) {
+    const r = buildToolArgs('abc', 'rotate', v).args.join(' ');
+    assert.match(r, /user_rotation 0/);
+    assert.match(r, /accelerometer_rotation 1/);
+  }
+  const fs = require('node:fs'); const path = require('node:path');
+  const panel = fs.readFileSync(path.join(__dirname, '..', 'src/renderer/panel.js'), 'utf8');
+  assert.match(panel, /rotationLocked/);
+  assert.match(panel, /next \? 1 : 'auto'/);
+  assert.match(panel, /classList\.toggle\('on', next\)/);
+});
