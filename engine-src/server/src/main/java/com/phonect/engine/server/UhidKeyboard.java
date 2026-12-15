@@ -287,63 +287,263 @@ final class UhidKeyboard {
     }
 
     /**
-     * Finds our device in InputManager, enumerates its keyboard
-     * layouts, selects the Persian/Farsi one and waits until Android
-     * reports it current (reconfiguration is asynchronous).
+     * Finds our device and selects the Persian layout.
+     *
+     * Android 15 surface (AOSP InputManager): the old per-device APIs
+     * (getKeyboardLayoutsForInputDevice / addKeyboardLayoutForInputDevice /
+     * setCurrentKeyboardLayoutForInputDevice) are stubbed empty on the
+     * client and absent on InputManagerGlobal -- exactly the Xiaomi log
+     * (count=0, other methods not found). The live surfaces are:
+     *   InputManager (Context INPUT_SERVICE) / IInputManager binder:
+     *     getKeyboardLayouts(), getKeyboardLayout(descriptor),
+     *     setKeyboardLayoutForInputDevice(identifier, userId, imeInfo,
+     *                                     imeSubtype, descriptor),
+     *     getKeyboardLayoutForInputDevice(identifier, userId, imeInfo,
+     *                                     imeSubtype)
+     * Layout choice is keyed by IME + subtype, so we set it for the
+     * current IME's Persian subtype (and every enabled IME's Persian
+     * subtype), then verify. Legacy add/setCurrent is kept only as a
+     * fallback for older Android.
      */
     private boolean selectPersianLayout() {
-        Object im = inputManagerGlobal();
-        if (im == null) {
-            ServerLog.log("[text-diag] UHID: InputManagerGlobal unavailable");
+        java.util.List<Object> targets = layoutTargets();
+        Object global = inputManagerGlobal();
+        if (global != null) targets.add(global);
+        if (targets.isEmpty()) {
+            ServerLog.log("[text-diag] UHID: no InputManager surface available");
             return false;
         }
         long deadline = System.currentTimeMillis() + 6000;
         Object identifier = null;
-        String descriptor = null;
-        while (System.currentTimeMillis() < deadline && descriptor == null) {
-            identifier = findDeviceIdentifier(im);
-            if (identifier != null) {
-                descriptor = findPersianLayout(im, identifier);
+        java.util.List<String> descriptors = new java.util.ArrayList<String>();
+        while (System.currentTimeMillis() < deadline && descriptors.isEmpty()) {
+            for (Object t : targets) {
+                if (identifier == null) identifier = findDeviceIdentifier(t);
+                if (identifier != null) {
+                    descriptors = findPersianLayouts(t, identifier);
+                    if (!descriptors.isEmpty()) break;
+                }
             }
-            if (descriptor == null) sleep(150);
+            if (descriptors.isEmpty()) sleep(200);
         }
-        if (identifier == null || descriptor == null) {
-            ServerLog.log("[text-diag] UHID: device/layout not found identifier="
-                    + identifier + " descriptor=" + descriptor);
+        if (identifier == null) {
+            ServerLog.log("[text-diag] UHID: device not found in InputManager");
             return false;
         }
-        ServerLog.log("[text-diag] UHID: selecting layout " + descriptor);
-        // Variants across Android/OEM builds: some need the layout added
-        // first, some refuse add but accept set, some only apply on a
-        // second set after EventHub reconfigures. Try add+set, then
-        // set alone, up to 3 rounds, checking current each time.
-        boolean setOk = false;
-        for (int attempt = 1; attempt <= 3 && !setOk; attempt++) {
-            invoke(im, "addKeyboardLayoutForInputDevice", identifier, descriptor);
-            setOk = invoke(im, "setCurrentKeyboardLayoutForInputDevice", identifier, descriptor);
-            if (!setOk) {
-                setOk = invoke(im, "setCurrentKeyboardLayoutForInputDevice", identifier, descriptor);
+        if (descriptors.isEmpty()) {
+            // No enumeration surface offered it; try known built-in
+            // descriptor strings directly -- add/set may still accept
+            // them even when enumeration is empty (new-settings-UI).
+            descriptors.addAll(java.util.Arrays.asList(KNOWN_PERSIAN_DESCRIPTORS));
+            ServerLog.log("[text-diag] UHID: enumeration empty, trying known descriptors directly");
+        }
+        java.util.List<Object[]> imeTargets = imeTargets();
+        for (String descriptor : descriptors) {
+            ServerLog.log("[text-diag] UHID: selecting layout " + descriptor);
+            for (Object t : targets) {
+                if (setLayoutNewApi(t, identifier, descriptor, imeTargets)
+                        || setLayoutLegacy(t, identifier, descriptor)) {
+                    sleep(250);
+                    ServerLog.log("[text-diag] UHID: Persian layout active via "
+                            + t.getClass().getName());
+                    return true;
+                }
             }
-            if (!setOk) sleep(400);
         }
-        if (!setOk) {
-            ServerLog.log("[text-diag] UHID: setCurrentKeyboardLayout refused after retries");
-            return false;
+        ServerLog.log("[text-diag] UHID: layout selection refused on all surfaces");
+        return false;
+    }
+
+    private static final String[] KNOWN_PERSIAN_DESCRIPTORS = new String[]{
+            "com.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME/keyboard_layout_persian",
+            "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME/keyboard_layout_persian",
+            "android/com.android.server.input.InputManagerService/keyboard_layout_persian",
+            "keyboard_layout_persian",
+    };
+
+    /** InputManager client (context) + IInputManager binder, in order. */
+    private java.util.List<Object> layoutTargets() {
+        java.util.List<Object> out = new java.util.ArrayList<Object>();
+        try {
+            android.content.Context ctx = DisplayProbe.systemContext();
+            if (ctx != null) {
+                Object im = ctx.getSystemService(android.content.Context.INPUT_SERVICE);
+                if (im != null) out.add(im);
+            }
+        } catch (Throwable error) {
+            ServerLog.log("[text-diag] UHID: InputManager service failed "
+                    + ServerLog.describe(error));
         }
-        // Wait for the layout to actually become current.
-        deadline = System.currentTimeMillis() + 2000;
-        while (System.currentTimeMillis() < deadline) {
-            Object current = invokeResult(im,
-                    "getCurrentKeyboardLayoutForInputDevice", identifier);
-            if (descriptor.equals(current)) {
-                sleep(250); // let EventHub finish reconfiguring the device
-                ServerLog.log("[text-diag] UHID: Persian layout active");
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            Method get = sm.getDeclaredMethod("getService", String.class);
+            get.setAccessible(true);
+            Object binder = get.invoke(null, "input");
+            if (binder != null) {
+                Class<?> stub = Class.forName(
+                        "android.hardware.input.IInputManager$Stub");
+                Method asInterface = stub.getDeclaredMethod("asInterface",
+                        Class.forName("android.os.IBinder"));
+                asInterface.setAccessible(true);
+                Object svc = asInterface.invoke(null, binder);
+                if (svc != null) out.add(svc);
+            }
+        } catch (Throwable error) {
+            ServerLog.log("[text-diag] UHID: IInputManager binder failed "
+                    + ServerLog.describe(error));
+        }
+        return out;
+    }
+
+    /** New IME-scoped API; true only when verified current. */
+    private boolean setLayoutNewApi(Object im, Object identifier,
+                                    String descriptor,
+                                    java.util.List<Object[]> imeTargets) {
+        boolean anySet = false;
+        for (Object[] target : imeTargets) {
+            Object imeInfo = target[0];
+            Object subtype = target[1];
+            boolean ok = invoke(im, "setKeyboardLayoutForInputDevice",
+                    identifier, Integer.valueOf(0), imeInfo, subtype, descriptor);
+            if (ok) anySet = true;
+            if (ok && verifyNewApi(im, identifier, descriptor, imeInfo, subtype)) {
                 return true;
             }
-            sleep(120);
         }
-        ServerLog.log("[text-diag] UHID: layout did not become current in time");
+        // Set accepted but verification surface differs: give EventHub a
+        // moment and accept if a re-read shows it, else report failure so
+        // another descriptor/surface is tried rather than typing wrong.
+        if (anySet) {
+            sleep(400);
+            for (Object[] target : imeTargets) {
+                if (verifyNewApi(im, identifier, descriptor, target[0], target[1])) {
+                    return true;
+                }
+            }
+            ServerLog.log("[text-diag] UHID: setKeyboardLayoutForInputDevice accepted"
+                    + " but not verified current for " + descriptor);
+        }
         return false;
+    }
+
+    private boolean verifyNewApi(Object im, Object identifier, String descriptor,
+                                 Object imeInfo, Object subtype) {
+        Object result = invokeResult(im, "getKeyboardLayoutForInputDevice",
+                identifier, Integer.valueOf(0), imeInfo, subtype);
+        if (result == null || result == INVOKE_FAILED
+                || Boolean.TRUE.equals(result)) return false;
+        if (descriptor.equals(result)) return true;
+        for (String getter : new String[]{"getKeyboardLayoutDescriptor",
+                "getDescriptor", "getLayoutDescriptor", "getSelectedLayoutDescriptor"}) {
+            String value = stringMethod(result, getter);
+            if (descriptor.equals(value)) return true;
+        }
+        String text = String.valueOf(result);
+        return text.contains(descriptor);
+    }
+
+    /** Pre-Android-14 legacy API, fallback only. */
+    private boolean setLayoutLegacy(Object im, Object identifier, String descriptor) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            invoke(im, "addKeyboardLayoutForInputDevice", identifier, descriptor);
+            if (!invoke(im, "setCurrentKeyboardLayoutForInputDevice",
+                    identifier, descriptor)) {
+                sleep(300);
+                continue;
+            }
+            long deadline = System.currentTimeMillis() + 1500;
+            while (System.currentTimeMillis() < deadline) {
+                Object current = invokeResult(im,
+                        "getCurrentKeyboardLayoutForInputDevice", identifier);
+                if (descriptor.equals(current)) return true;
+                sleep(120);
+            }
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * {imeInfo, subtype} pairs to set the layout for: current IME first
+     * (its Persian subtype, then current subtype), then every enabled
+     * IME's Persian subtype. Falls back to {firstIme, null}.
+     */
+    private java.util.List<Object[]> imeTargets() {
+        java.util.List<Object[]> out = new java.util.ArrayList<Object[]>();
+        try {
+            android.content.Context ctx = DisplayProbe.systemContext();
+            if (ctx == null) return out;
+            Object imm = ctx.getSystemService(
+                    android.content.Context.INPUT_METHOD_SERVICE);
+            if (imm == null) return out;
+            String currentImeId = null;
+            try {
+                currentImeId = android.provider.Settings.Secure.getString(
+                        ctx.getContentResolver(),
+                        android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+            } catch (Throwable ignored) {
+            }
+            Object currentSubtype = invokeResult(imm, "getCurrentInputMethodSubtype");
+            if (currentSubtype == INVOKE_FAILED
+                    || Boolean.TRUE.equals(currentSubtype)) currentSubtype = null;
+            Object list = invokeResult(imm, "getEnabledInputMethodList");
+            java.util.List<Object> imes = toList(list);
+            if (imes.isEmpty()) {
+                imes = toList(invokeResult(imm, "getInputMethodList"));
+            }
+            Object first = null;
+            for (Object ime : imes) {
+                if (first == null) first = ime;
+                String id = stringMethod(ime, "getId");
+                boolean isCurrent = id.length() > 0 && id.equals(currentImeId);
+                java.util.List<Object> subtypes = toList(invokeResult(imm,
+                        "getEnabledInputMethodSubtypeList", ime, Boolean.TRUE));
+                for (Object subtype : subtypes) {
+                    String tag = stringMethod(subtype, "getLanguageTag");
+                    String locale = stringMethod(subtype, "getLocale");
+                    if (isPersian(tag + " " + locale)) {
+                        Object[] pair = new Object[]{ime, subtype};
+                        if (isCurrent) out.add(0, pair); else out.add(pair);
+                    }
+                }
+                if (isCurrent && currentSubtype != null) {
+                    out.add(0, new Object[]{ime, currentSubtype});
+                }
+            }
+            if (out.isEmpty() && first != null) {
+                out.add(new Object[]{first, currentSubtype});
+            }
+            ServerLog.log("[text-diag] UHID: ime targets=" + out.size()
+                    + " currentIme=" + currentImeId);
+        } catch (Throwable error) {
+            ServerLog.log("[text-diag] UHID: imeTargets failed "
+                    + ServerLog.describe(error));
+        }
+        return out;
+    }
+
+    private static java.util.List<Object> toList(Object value) {
+        java.util.List<Object> out = new java.util.ArrayList<Object>();
+        if (value == null || value == INVOKE_FAILED
+                || Boolean.TRUE.equals(value)) return out;
+        if (value.getClass().isArray()) {
+            int len = java.lang.reflect.Array.getLength(value);
+            for (int i = 0; i < len; i++) {
+                out.add(java.lang.reflect.Array.get(value, i));
+            }
+        } else if (value instanceof java.util.Collection) {
+            out.addAll((java.util.Collection<?>) value);
+        }
+        return out;
+    }
+
+    private static boolean isPersian(String haystack) {
+        String hay = (" " + haystack + " ").toLowerCase();
+        return hay.contains("persian") || hay.contains("farsi")
+                || hay.contains("isiri") || hay.contains("فارسی")
+                || hay.contains(" fa ") || hay.contains("fa_ir")
+                || hay.contains("fa-ir") || hay.contains("_fa")
+                || hay.contains("/fa");
     }
 
     private Object findDeviceIdentifier(Object im) {
@@ -402,43 +602,33 @@ final class UhidKeyboard {
     }
 
     /**
-     * Finds the Persian layout descriptor. The per-device list can be
-     * empty for a brand-new virtual device (seen on Xiaomi: identifier
-     * found, descriptor null) even though the layout exists system
-     * wide, so fall through every enumeration surface Android offers:
-     * per-device layouts, all layouts, descriptor lists, and finally
-     * known built-in descriptor candidates verified via
-     * getKeyboardLayout.
+     * Persian layout descriptors from the live Android 15 surfaces:
+     * getKeyboardLayouts() / getKeyboardLayoutDescriptors() on
+     * InputManager or the IInputManager binder, legacy per-device list,
+     * then known descriptors verified via getKeyboardLayout().
      */
-    private String findPersianLayout(Object im, Object identifier) {
-        String found = scanLayouts(invokeResult(im,
-                "getKeyboardLayoutsForInputDevice", identifier),
-                "getKeyboardLayoutsForInputDevice");
-        if (found != null) return found;
-        found = scanLayouts(invokeResult(im, "getKeyboardLayouts"),
+    private java.util.List<String> findPersianLayouts(Object im, Object identifier) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        String found = scanLayouts(invokeResult(im, "getKeyboardLayouts"),
                 "getKeyboardLayouts");
-        if (found != null) return found;
-        found = scanLayouts(invokeResult(im,
-                "getKeyboardLayoutDescriptorsForInputDevice", identifier),
-                "getKeyboardLayoutDescriptorsForInputDevice");
-        if (found != null) return found;
+        if (found != null) out.add(found);
         found = scanLayouts(invokeResult(im, "getKeyboardLayoutDescriptors"),
                 "getKeyboardLayoutDescriptors");
-        if (found != null) return found;
-        String[] candidates = new String[]{
-                "android/com.android.server.input.InputManagerService/keyboard_layout_persian",
-                "com.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME/keyboard_layout_persian",
-                "keyboard_layout_persian",
-        };
-        for (String candidate : candidates) {
+        if (found != null && !out.contains(found)) out.add(found);
+        found = scanLayouts(invokeResult(im,
+                "getKeyboardLayoutsForInputDevice", identifier),
+                "getKeyboardLayoutsForInputDevice");
+        if (found != null && !out.contains(found)) out.add(found);
+        if (!out.isEmpty()) return out;
+        for (String candidate : KNOWN_PERSIAN_DESCRIPTORS) {
             Object layout = invokeResult(im, "getKeyboardLayout", candidate);
             if (layout != null && layout != INVOKE_FAILED
                     && !Boolean.TRUE.equals(layout)) {
                 ServerLog.log("[text-diag] UHID: known descriptor verified " + candidate);
-                return candidate;
+                out.add(candidate);
             }
         }
-        return null;
+        return out;
     }
 
     private String scanLayouts(Object layouts, String source) {
@@ -479,11 +669,7 @@ final class UhidKeyboard {
             String hay = (desc + " " + label + " " + tag).toLowerCase();
             // Descriptor forms: keyboard_layout_persian, .../fa, fa_IR,
             // fa-IR, ISIRI; label may be localized Persian script.
-            if (hay.contains("persian") || hay.contains("farsi")
-                    || hay.contains("isiri") || hay.contains("فارسی")
-                    || hay.contains("_fa") || hay.contains("/fa")
-                    || hay.contains("fa_ir") || hay.contains("fa-ir")
-                    || hay.contains(" fa ") || hay.endsWith(" fa")) {
+            if (isPersian(hay)) {
                 return desc;
             }
         }
@@ -514,8 +700,8 @@ final class UhidKeyboard {
         }
     }
 
-    private boolean invoke(Object target, String name, Object a, Object b) {
-        Object result = invokeResult(target, name, a, b);
+    private boolean invoke(Object target, String name, Object... args) {
+        Object result = invokeResult(target, name, args);
         // A Boolean.FALSE return (e.g. layout selection refused) is a
         // failure too, not just a thrown exception.
         return result != INVOKE_FAILED && !Boolean.FALSE.equals(result);
@@ -526,7 +712,12 @@ final class UhidKeyboard {
     private Object invokeResult(Object target, String name, Object... args) {
         try {
             Throwable lastError = null;
-            for (Method m : target.getClass().getMethods()) {
+            java.util.List<Method> methods = new java.util.ArrayList<Method>(
+                    java.util.Arrays.asList(target.getClass().getMethods()));
+            for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+                methods.addAll(java.util.Arrays.asList(c.getDeclaredMethods()));
+            }
+            for (Method m : methods) {
                 if (!m.getName().equals(name)
                         || m.getParameterTypes().length != args.length) continue;
                 // Arity alone can pick the wrong overload on OEM builds;
@@ -534,7 +725,8 @@ final class UhidKeyboard {
                 boolean compatible = true;
                 Class<?>[] types = m.getParameterTypes();
                 for (int i = 0; i < types.length; i++) {
-                    if (args[i] != null && !types[i].isInstance(args[i])) {
+                    if (args[i] != null && !types[i].isInstance(args[i])
+                            && !isPrimitiveWrapper(types[i], args[i])) {
                         compatible = false;
                         break;
                     }
@@ -556,6 +748,12 @@ final class UhidKeyboard {
                     + ServerLog.describe(error));
             return INVOKE_FAILED;
         }
+    }
+
+    private static boolean isPrimitiveWrapper(Class<?> type, Object arg) {
+        return (type == int.class && arg instanceof Integer)
+                || (type == boolean.class && arg instanceof Boolean)
+                || (type == long.class && arg instanceof Long);
     }
 
     String failureReason() {

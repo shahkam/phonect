@@ -69,7 +69,9 @@ test('UHID keyboard is primary for Persian, clipboard last fallback', () => {
   assert.match(uhid, /\/dev\/uhid/);
   assert.match(uhid, /UHID_CREATE2 = 11/);
   assert.match(uhid, /UHID_INPUT2 = 12/);
-  assert.match(uhid, /setCurrentKeyboardLayoutForInputDevice/);
+  assert.match(uhid, /setKeyboardLayoutForInputDevice/);
+  assert.match(uhid, /IInputManager\$Stub/);
+  assert.match(uhid, /imeTargets/);
   assert.match(uhid, /persian/);
   assert.match(uhid, /ISIRI 9147/);
   // session teardown destroys the UHID device
