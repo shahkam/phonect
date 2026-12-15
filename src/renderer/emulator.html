@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+<title>Phonect emulator</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="emulator.css">
+</head>
+<body class="emulator-body">
+  <div class="phone" id="emuPhone" data-frame="aurora" data-finish="graphite">
+    <span class="frame-btn btn-power"></span>
+    <span class="frame-btn btn-vol-up"></span>
+    <span class="frame-btn btn-vol-down"></span>
+    <span class="frame-btn btn-action"></span>
+    <div class="phone-screen" id="emuScreen">
+      <canvas id="emuCanvas" tabindex="0" aria-label="Mirrored phone screen"></canvas>
+      <div class="frame-camera"><span class="lens"></span></div>
+      <div class="frame-island"><span class="lens"></span></div>
+      <div class="frame-hinge"></div>
+      <div class="frame-glare"></div>
+      <div class="emu-status" id="emuStatus">Connecting…</div>
+    </div>
+  </div>
+<script src="emulator.js"></script>
+</body>
+</html>

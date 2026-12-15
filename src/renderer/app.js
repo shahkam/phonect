@@ -188,7 +188,8 @@ function updateStage() {
   if (state.running) {
     $('stageEyebrow').textContent = 'Live session';
     $('stageTitle').textContent = `Mirroring ${device ? device.model : 'your phone'}`;
-    $('phoneStatus').textContent = '● Live';
+    $('phoneStatus').textContent = '● Live — video in emulator window';
+    $('stageText').textContent = 'Video and touch control are in the separate emulator window, with the tools panel beside it. This window shows status and controls only.';
   } else if (ready) {
     $('stageEyebrow').textContent = 'Device ready';
     $('stageTitle').textContent = `${[device.manufacturer, device.model].filter(Boolean).join(' ') || 'Your phone'} is connected`;
@@ -243,6 +244,7 @@ function applyFrame() {
   const phone = $('phonePreview');
   phone.dataset.frame = state.settings.deviceFrame || 'aurora';
   phone.dataset.finish = state.settings.frameFinish || 'graphite';
+  if (api.setEmulatorFrame) api.setEmulatorFrame(phone.dataset.frame, phone.dataset.finish);
   document.querySelectorAll('.frame-option').forEach((el) =>
     el.classList.toggle('selected', el.dataset.frame === phone.dataset.frame));
   document.querySelectorAll('.finish-dot').forEach((el) =>
@@ -349,7 +351,6 @@ function renderPresets() {
 function setRunning(running) {
   state.running = running;
   document.body.classList.toggle('live', running);
-  if (!running) ownEngineStop();
   $('startBtn').classList.toggle('hidden', running);
   $('stopBtn').classList.toggle('hidden', !running);
   $('sessionTimer').classList.toggle('hidden', !running);
@@ -371,13 +372,13 @@ async function startSession() {
   if (!device) return;
   const settings = collectSettings();
   if (settings.record && !settings.recordPath) { toast('Choose a recording file first', true); return; }
-  if (demo) { setRunning(true); demoLiveCanvas(); if (api.openPanel) api.openPanel(device.serial, demo); log('Demo session started — emulator panel opened beside the window'); return; }
+  if (demo) { setRunning(true); if (api.openPanel) api.openPanel(device.serial, demo); log('Demo session started — emulator window with panel beside it'); return; }
   const title = `Phonect — ${device.model || device.serial}`;
-  log('Starting in-app mirroring inside the device frame…');
+  log('Starting mirroring in the emulator window…');
   const res = await api.startSession(device.serial, settings, title);
   if (res.ok) {
     setRunning(true);
-    log(`Mirroring ${device.model || device.serial} with the Phonect engine — emulator panel opened beside the window.`);
+    log(`Mirroring ${device.model || device.serial} in the emulator window — panel beside it. Main window shows status only.`);
   }
   else { toast(res.error || 'Could not start', true); log(res.error || 'Start failed'); }
 }
@@ -579,9 +580,7 @@ function bind() {
       if (event.type === 'status') { log(event.message); $('phoneStatus').textContent = event.message; }
       if (event.type === 'fallback') { toast(event.message, true); log(event.message); $('stageText').textContent = event.message; }
       if (event.type === 'error') { toast(event.message, true); log(event.message); setRunning(false); }
-      if (event.type === 'closed') { log(`Session closed (code ${event.code})`); setRunning(false); ownEngineStop(); }
-      if (event.type === 'own-hello') ownEngineHello(event);
-      if (event.type === 'own-frame') ownEngineFrame(event);
+      if (event.type === 'closed') { log(`Session closed (code ${event.code})`); setRunning(false); }
     });
   }
 }
@@ -645,7 +644,7 @@ async function init() {
     applySettings();
     hideSplash();
     await refreshDevices();
-    if (params.get('live')) { setRunning(true); demoLiveCanvas(); log('Demo live session — in-app mirroring'); }
+    if (params.get('live')) { setRunning(true); log('Demo live session — video in emulator window, main shows status only'); }
     log('Phonect ready. 2 devices found.');
     log('Tip: pick a preset, then Start mirroring.');
     return;
@@ -680,112 +679,6 @@ async function init() {
   log(`Phonect ${info.version} ready on ${info.platform}.`);
   if (!ready) log(engine.guidance || 'adb not found. Install Android SDK Platform-Tools.');
   setInterval(() => { if (!state.running) refreshDevices(true); }, 6000);
-}
-
-/* ---------- Phonect own engine (default in-app): WebCodecs canvas ---------- */
-const own = { canvas: null, ctx: null, decoder: null, configured: false, width: 0, height: 0 };
-
-function ownEngineCanvas() {
-  if (own.canvas) return own.canvas;
-  const screen = document.querySelector('.phone-screen');
-  const canvas = document.createElement('canvas');
-  canvas.id = 'ownCanvas';
-  canvas.tabIndex = 0;
-  canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:5;touch-action:none;outline:none';
-  screen.appendChild(canvas);
-  own.canvas = canvas;
-  own.ctx = canvas.getContext('2d');
-  const pos = (e) => {
-    const r = canvas.getBoundingClientRect();
-    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
-             y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
-  };
-  let down = false;
-  canvas.addEventListener('pointerdown', (e) => { down = true; canvas.setPointerCapture(e.pointerId); canvas.focus();
-    api.ownControl({ kind: 'touch', action: 0, pointerId: 0, ...pos(e), pressure: 1 }); });
-  canvas.addEventListener('pointermove', (e) => { if (down)
-    api.ownControl({ kind: 'touch', action: 2, pointerId: 0, ...pos(e), pressure: 1 }); });
-  const up = (e) => { if (!down) return; down = false;
-    api.ownControl({ kind: 'touch', action: 1, pointerId: 0, ...pos(e), pressure: 0 }); };
-  canvas.addEventListener('pointerup', up);
-  canvas.addEventListener('pointercancel', up);
-  canvas.addEventListener('wheel', (e) => { e.preventDefault();
-    api.ownControl({ kind: 'scroll', ...pos(e), dx: -e.deltaX / 100, dy: -e.deltaY / 100 }); }, { passive: false });
-  const KEYS = { Backspace: 67, Enter: 66, Escape: 4, Tab: 61, ArrowUp: 19, ArrowDown: 20,
-    ArrowLeft: 21, ArrowRight: 22, Delete: 112, Home: 122, End: 123 };
-  canvas.addEventListener('keydown', (e) => {
-    if (KEYS[e.key]) { e.preventDefault();
-      api.ownControl({ kind: 'key', keycode: KEYS[e.key], action: 0 });
-      api.ownControl({ kind: 'key', keycode: KEYS[e.key], action: 1 });
-    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
-      api.ownControl({ kind: 'text', text: e.key });
-    }
-  });
-  return canvas;
-}
-
-function ownEngineHello(event) {
-  const canvas = ownEngineCanvas();
-  own.width = event.width; own.height = event.height;
-  canvas.width = event.width; canvas.height = event.height;
-  own.configured = false;
-  log(`Phonect engine stream ${event.width}x${event.height}`);
-}
-
-function ownEngineFrame(event) {
-  if (!('VideoDecoder' in window)) { log('WebCodecs not available in this build'); return; }
-  if (!own.decoder || own.decoder.state === 'closed') {
-    own.decoder = new VideoDecoder({
-      output: (frame) => { own.ctx.drawImage(frame, 0, 0, own.canvas.width, own.canvas.height); frame.close(); },
-      error: (err) => log(`Decoder error: ${err.message}`)
-    });
-    own.configured = false;
-  }
-  if (!own.configured) {
-    if (!event.keyframe || !event.description || !event.codec) return;
-    own.decoder.configure({ codec: event.codec, codedWidth: own.width, codedHeight: own.height,
-      description: event.description, optimizeForLatency: true });
-    own.configured = true;
-  }
-  if (own.decoder.decodeQueueSize > 8 && !event.keyframe) return; // drop to stay live
-  own.decoder.decode(new EncodedVideoChunk({
-    type: event.keyframe ? 'key' : 'delta',
-    timestamp: Number(event.ptsMicros) || performance.now() * 1000,
-    data: event.data
-  }));
-}
-
-// Demo only: paint a fake phone screen into the same canvas the real
-// stream uses, so screenshots show the true in-app layout.
-function demoLiveCanvas() {
-  const canvas = ownEngineCanvas();
-  canvas.width = 540; canvas.height = 1170;
-  const c = own.ctx;
-  const g = c.createLinearGradient(0, 0, 540, 1170);
-  g.addColorStop(0, '#1d4a3a'); g.addColorStop(.55, '#0e2a22'); g.addColorStop(1, '#243312');
-  c.fillStyle = g; c.fillRect(0, 0, 540, 1170);
-  c.fillStyle = '#eef3ec'; c.font = '800 92px system-ui'; c.textAlign = 'center';
-  c.fillText($('phoneClock').textContent, 270, 240);
-  c.font = '600 34px system-ui'; c.fillStyle = '#57d9c5';
-  c.fillText($('phoneDate').textContent, 270, 300);
-  const colors = ['#c8f169', '#57d9c5', '#ffb86b', '#ff7a6b', '#8ec5ff', '#d3a6ff', '#f2f2f2', '#ffd166'];
-  for (let i = 0; i < 16; i++) {
-    const x = 52 + (i % 4) * 118; const y = 430 + Math.floor(i / 4) * 138;
-    c.fillStyle = colors[i % colors.length];
-    c.beginPath(); c.roundRect(x, y, 84, 84, 22); c.fill();
-  }
-  c.fillStyle = 'rgba(0,0,0,.45)';
-  c.beginPath(); c.roundRect(36, 1030, 468, 104, 34); c.fill();
-  for (let i = 0; i < 4; i++) {
-    c.fillStyle = colors[(i + 2) % colors.length];
-    c.beginPath(); c.roundRect(66 + i * 118, 1042, 80, 80, 22); c.fill();
-  }
-}
-
-function ownEngineStop() {
-  if (own.decoder && own.decoder.state !== 'closed') own.decoder.close();
-  own.decoder = null; own.configured = false;
-  if (own.canvas) { own.canvas.remove(); own.canvas = null; own.ctx = null; }
 }
 
 init();

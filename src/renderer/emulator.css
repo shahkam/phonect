@@ -1,0 +1,32 @@
+/* Separate emulator window: device frame + video fill the window.
+   The main window never shows video. */
+html, body.emulator-body { height: 100%; }
+body.emulator-body {
+  margin: 0; display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(120% 90% at 50% 0%, #16201c 0%, #0c0f0e 60%);
+  overflow: hidden; user-select: none;
+}
+body.emulator-body .phone {
+  --fw: calc(100vw - 28px); --fh: calc(100vh - 28px);
+  width: var(--fw); height: var(--fh); flex: none;
+}
+body.emulator-body .phone[data-frame="slab"],
+body.emulator-body .phone[data-frame="island"],
+body.emulator-body .phone[data-frame="fold"],
+body.emulator-body .phone[data-frame="tablet"],
+body.emulator-body .phone[data-frame="frameless"] {
+  --fw: calc(100vw - 28px); --fh: calc(100vh - 28px);
+}
+body.emulator-body .phone-screen { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; }
+#emuCanvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; background: #000; z-index: 5;
+  touch-action: none; outline: none; cursor: pointer;
+}
+.emu-status {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+  z-index: 6; padding: 6px 14px; border-radius: 999px; white-space: nowrap;
+  background: rgba(10,14,12,.72); color: #eef3ec; font-size: 13px; font-weight: 650;
+  pointer-events: none; transition: opacity .4s;
+}
+.emu-status.hidden { opacity: 0; }

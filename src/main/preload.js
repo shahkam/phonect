@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('phonect', {
   openPanel: (serial, demo) => ipcRenderer.invoke('panel:open', serial, demo),
   closePanel: () => ipcRenderer.invoke('panel:close'),
   panelResize: (drawerOpen) => ipcRenderer.invoke('panel:resize', drawerOpen),
+  setEmulatorFrame: (frame, finish) => ipcRenderer.invoke('emulator:frame', frame, finish),
+  onEmulatorFrame: (cb) => ipcRenderer.on('emulator:frame', (_e, data) => cb(data)),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (settings) => ipcRenderer.invoke('settings:set', settings),
   pickRecordPath: () => ipcRenderer.invoke('dialog:record'),

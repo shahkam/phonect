@@ -22,6 +22,9 @@ let engine = null;
 let ownEngine = null;
 let panelWin = null;
 let panelDrawerOpen = false;
+let emuWin = null;
+let emuSerial = null;
+let stoppingSession = false;
 
 // --- Start-up log + Linux crash self-heal (see src/core/launch.js) ---
 // Every launch appends to <userData>/logs/phonect.log so a failed start
@@ -124,13 +127,19 @@ function createWindow() {
   });
   if (shotPath) {
     win.webContents.once('did-finish-load', () => {
-      if (process.env.PHONECT_LIVE) openPanel('R5CX41ABCDE', demo || 'linux');
+      if (process.env.PHONECT_LIVE) { openEmulator('R5CX41ABCDE', readSettings(), demo || 'linux'); openPanel('R5CX41ABCDE', demo || 'linux'); }
       setTimeout(async () => {
         try {
           const image = await win.webContents.capturePage();
           fs.mkdirSync(path.dirname(shotPath), { recursive: true });
           fs.writeFileSync(shotPath, image.toPNG());
           console.log(`screenshot: ${shotPath}`);
+          if (emuWin && !emuWin.isDestroyed()) {
+            const emuImage = await emuWin.webContents.capturePage();
+            const emuPath = shotPath.replace(/\.png$/, '-emulator.png');
+            fs.writeFileSync(emuPath, emuImage.toPNG());
+            console.log(`screenshot: ${emuPath} bounds=${JSON.stringify(emuWin.getBounds())}`);
+          }
           if (panelWin && !panelWin.isDestroyed()) {
             const panelImage = await panelWin.webContents.capturePage();
             const panelPath = shotPath.replace(/\.png$/, '-panel.png');
@@ -170,9 +179,7 @@ function createWindow() {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.on('move', positionPanel);
-  win.on('resize', positionPanel);
-  win.on('closed', () => { closePanel(); win = null; });
+  win.on('closed', () => { closeEmulator(); closePanel(); win = null; });
 }
 
 
@@ -183,11 +190,12 @@ function createWindow() {
    when the session stops. */
 function panelBounds() {
   const width = panelDrawerOpen ? PANEL_DRAWER_WIDTH : PANEL_WIDTH;
-  if (!win || win.isDestroyed()) {
+  const anchor = (emuWin && !emuWin.isDestroyed()) ? emuWin : win;
+  if (!anchor || anchor.isDestroyed()) {
     const area = screen.getPrimaryDisplay().workArea;
     return dockBounds({ x: area.x, y: area.y, width: 0, height: area.height }, area, width, 720);
   }
-  const bounds = win.getBounds();
+  const bounds = anchor.getBounds();
   const area = screen.getDisplayMatching(bounds).workArea;
   return dockBounds(bounds, area, width, Math.min(bounds.height, 920));
 }
@@ -222,7 +230,7 @@ function openPanel(serial, demo) {
   });
   panelWin.once('ready-to-show', () => { positionPanel(); panelWin.showInactive(); });
   panelWin.on('closed', () => { panelWin = null; panelDrawerOpen = false; });
-  logLine('emulator panel window opened beside mirroring window');
+  logLine('emulator panel window opened beside emulator window');
   return { ok: true };
 }
 
@@ -230,6 +238,71 @@ function closePanel() {
   if (panelWin && !panelWin.isDestroyed()) panelWin.close();
   panelWin = null; panelDrawerOpen = false;
   return { ok: true };
+}
+
+/* ---------- Emulator window ----------
+   Mirroring video lives ONLY in this separate window (device frame +
+   canvas); the main window shows status/controls, never video. The
+   panel docks beside this window and follows it. Closing this window
+   stops the session. */
+function openEmulator(serial, settings, demo) {
+  if (emuWin && !emuWin.isDestroyed()) { emuWin.show(); emuWin.focus(); return Promise.resolve({ ok: true }); }
+  emuSerial = serial || null;
+  const area = screen.getPrimaryDisplay().workArea;
+  const height = Math.min(860, area.height - 40);
+  const width = Math.round(height * 0.46) + 28;
+  emuWin = new BrowserWindow({
+    width, height, minWidth: 260, minHeight: 420,
+    show: false, backgroundColor: '#0c0f0e',
+    title: 'Phonect emulator', autoHideMenuBar: true,
+    icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+      offscreen: Boolean(process.env.PHONECT_SHOT)
+    }
+  });
+  emuWin.setAspectRatio(width / height);
+  const s = settings || readSettings();
+  const loaded = new Promise((resolve) => emuWin.webContents.once('did-finish-load', resolve));
+  emuWin.loadFile(path.join(__dirname, '..', 'renderer', 'emulator.html'), {
+    query: { frame: s.deviceFrame || 'aurora', finish: s.frameFinish || 'graphite',
+      ...(demo ? { demo } : {}) }
+  });
+  emuWin.once('ready-to-show', () => { if (emuWin && !emuWin.isDestroyed()) emuWin.show(); });
+  emuWin.on('move', positionPanel);
+  emuWin.on('resize', positionPanel);
+  emuWin.on('closed', () => {
+    emuWin = null; emuSerial = null;
+    closePanel();
+    if (!stoppingSession && ownEngine && ownEngine.info().running) {
+      stoppingSession = true;
+      ownEngine.stop().catch(() => {}).finally(() => { stoppingSession = false; });
+      if (win && !win.isDestroyed()) win.webContents.send('session:event', { type: 'closed', code: 0 });
+    }
+  });
+  logLine('emulator window opened (separate from main window)');
+  return loaded.then(() => ({ ok: true }));
+}
+
+function closeEmulator() {
+  if (emuWin && !emuWin.isDestroyed()) emuWin.close();
+  emuWin = null; emuSerial = null;
+  return { ok: true };
+}
+
+function resizeEmulatorForStream(w, h) {
+  if (!emuWin || emuWin.isDestroyed() || !w || !h) return;
+  const area = screen.getDisplayMatching(emuWin.getBounds()).workArea;
+  const landscape = w > h;
+  let height = Math.min(landscape ? 560 : 880, area.height - 40);
+  let width = Math.round(height * (w / h)) + 28;
+  if (width > area.width - 120) { width = area.width - 120; height = Math.round((width - 28) * (h / w)); }
+  emuWin.setAspectRatio(width / height);
+  const b = emuWin.getBounds();
+  emuWin.setBounds({ x: Math.max(area.x, Math.min(b.x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(b.y, area.y + area.height - height)), width, height });
+  positionPanel();
 }
 
 /* ---------- Download / transfer progress ----------
@@ -273,7 +346,20 @@ async function withProgress(title, detail, kind, fn) {
 }
 function registerIpc() {
   const send = (data) => {
-    if (data && (data.type === 'closed' || data.type === 'error')) closePanel();
+    // Video frames/hello go ONLY to the emulator window; the main
+    // window receives status/log/error/closed, never video.
+    if (data && (data.type === 'own-frame' || data.type === 'own-hello')) {
+      if (data.type === 'own-hello') resizeEmulatorForStream(data.width, data.height);
+      if (emuWin && !emuWin.isDestroyed()) emuWin.webContents.send('session:event', data);
+      if (data.type === 'own-hello' && win && !win.isDestroyed()) {
+        win.webContents.send('session:event', { type: 'log', line: `Phonect engine stream ${data.width}x${data.height} (emulator window)` });
+      }
+      return;
+    }
+    if (data && (data.type === 'closed' || data.type === 'error')) { closeEmulator(); closePanel(); }
+    if (emuWin && !emuWin.isDestroyed() && data && data.type === 'status') {
+      emuWin.webContents.send('session:event', data);
+    }
     if (win && !win.isDestroyed()) win.webContents.send('session:event', data);
   };
 
@@ -297,6 +383,7 @@ function registerIpc() {
   // user gets a clear error and the log keeps the details.
   ipcMain.handle('session:start', async (_e, serial, options) => {
     if (!ownEngine) ownEngine = new OwnEngineSession({ app, adbPath: engine.adb, log: logLine });
+    await openEmulator(serial, options);
     send({ type: 'status', message: 'Starting Phonect engine…' });
     const res = await withProgress('Starting mirroring', 'Sending Phonect server to phone…', 'session', async (op) => {
       // The engine server jar ships with the app; if it is somehow
@@ -318,7 +405,8 @@ function registerIpc() {
       }
       return ownEngine.start(serial, options, send, jar.path);
     });
-    if (res.ok) { openPanel(serial); return { ...res, inApp: true }; }
+    if (res.ok) { openPanel(serial); return { ...res, emulatorWindow: true }; }
+    closeEmulator(); closePanel();
     const message = `Phonect engine could not start: ${res.error}. ` +
       'Check the phone connection and USB debugging, then try again. Details are in the session log.';
     logLine(message);
@@ -326,8 +414,15 @@ function registerIpc() {
     return { ok: false, error: message };
   });
   ipcMain.handle('session:stop', async () => {
-    closePanel();
-    return ownEngine ? ownEngine.stop() : { ok: true };
+    stoppingSession = true;
+    closeEmulator(); closePanel();
+    const res = ownEngine ? await ownEngine.stop() : { ok: true };
+    stoppingSession = false;
+    return res;
+  });
+  ipcMain.handle('emulator:frame', (_e, frame, finish) => {
+    if (emuWin && !emuWin.isDestroyed()) emuWin.webContents.send('emulator:frame', { frame, finish });
+    return { ok: true };
   });
   ipcMain.handle('session:info', () => (ownEngine ? ownEngine.info() : { running: false }));
   ipcMain.handle('own:control', (_e, msg) => (ownEngine ? ownEngine.control(msg) : { ok: false, error: 'No Phonect engine session.' }));
@@ -521,12 +616,12 @@ if (!gotLock) {
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
   app.on('window-all-closed', () => {
-    closePanel();
+    closeEmulator(); closePanel();
     if (ownEngine) ownEngine.stop().catch(() => {});
     if (process.platform !== 'darwin') app.quit();
   });
   app.on('before-quit', () => {
-    closePanel();
+    closeEmulator(); closePanel();
     if (ownEngine) ownEngine.stop().catch(() => {});
   });
 }
