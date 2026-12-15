@@ -1,0 +1,81 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {
+  ensureServerJar, materializeFromEmbedded, isValidJarFile, MISSING_ERROR
+} = require('../src/core/server-jar');
+
+const realB64 = path.join(__dirname, '..', 'engine-src', 'dist', 'phonect-server.jar.b64');
+
+function tmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'phonect-jar-'));
+}
+
+test('embedded base64 copy materializes a valid engine server jar', () => {
+  const dir = tmpDir();
+  const jar = materializeFromEmbedded({ destDir: dir, b64Paths: [realB64] });
+  assert.ok(jar && isValidJarFile(jar));
+  const expected = Buffer.from(fs.readFileSync(realB64, 'utf8').replace(/\s+/g, ''), 'base64');
+  assert.ok(fs.readFileSync(jar).equals(expected));
+});
+
+test('ensureServerJar restores from embedded copy when jar is missing', async () => {
+  const userDataDir = tmpDir();
+  const res = await ensureServerJar({
+    userDataDir, env: {}, candidates: [], b64Paths: [realB64],
+    fetchImpl: async () => { throw new Error('network must not be used'); }
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.restored, 'embedded');
+  assert.ok(isValidJarFile(res.path));
+});
+
+test('ensureServerJar downloads with progress when embedded copy is gone', async () => {
+  const userDataDir = tmpDir();
+  const b64 = fs.readFileSync(realB64);
+  let progress = null;
+  const fetchImpl = async () => ({
+    ok: true, status: 200,
+    headers: { get: () => String(b64.length) },
+    body: {
+      getReader: () => {
+        let sent = false;
+        return {
+          read: async () => {
+            if (sent) return { done: true };
+            sent = true;
+            return { done: false, value: new Uint8Array(b64) };
+          }
+        };
+      }
+    }
+  });
+  const res = await ensureServerJar({
+    userDataDir, env: {}, candidates: [],
+    b64Paths: [path.join(userDataDir, 'nope.b64')],
+    fetchImpl, onProgress: (p) => { progress = p; }
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.restored, 'download');
+  assert.ok(isValidJarFile(res.path));
+  assert.ok(progress && progress.received === b64.length && progress.total === b64.length);
+});
+
+test('missing jar error is actionable and never mentions a build script', () => {
+  assert.match(MISSING_ERROR, /update Phonect/);
+  assert.doesNotMatch(MISSING_ERROR, /build-server/);
+});
+
+test('ensureServerJar fails with clear error when restore is impossible', async () => {
+  const userDataDir = tmpDir();
+  const res = await ensureServerJar({
+    userDataDir, env: {}, candidates: [],
+    b64Paths: [path.join(userDataDir, 'nope.b64')],
+    fetchImpl: async () => { throw new Error('offline'); }
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.error, MISSING_ERROR);
+});

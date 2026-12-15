@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('phonect', {
   pickRecordPath: () => ipcRenderer.invoke('dialog:record'),
   appInfo: () => ipcRenderer.invoke('app:info'),
   checkUpdate: () => ipcRenderer.invoke('app:update'),
+  installUpdate: (version) => ipcRenderer.invoke('app:update-install', version),
+  restartApp: () => ipcRenderer.invoke('app:restart'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   platform: process.platform
 });

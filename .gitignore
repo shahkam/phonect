@@ -1,6 +1,12 @@
 node_modules/
 release/
 dist/
+# ...except the embedded Phonect engine server (base64 text): it must
+# travel through git so a fresh clone can publish/install a working app.
+!engine-src/dist/
+engine-src/dist/*
+!engine-src/dist/phonect-server.jar.b64
+!engine-src/dist/.npmignore
 engine/*
 !engine/.gitkeep
 .engine-tmp/

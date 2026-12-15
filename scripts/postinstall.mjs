@@ -101,7 +101,22 @@ function createLauncher() {
   }
 }
 
+function ensureEngineServer() {
+  // Materialize the Phonect engine server jar from the embedded base64
+  // copy shipped in the package, so mirroring works out of the box even
+  // when the binary jar did not survive publishing/installing.
+  try {
+    const { materializeFromEmbedded } = require('../src/core/server-jar.js');
+    const jar = materializeFromEmbedded();
+    if (jar) console.log('Phonect: engine server ready.');
+    else console.warn('Phonect: engine server will be restored automatically on first use.');
+  } catch (e) {
+    console.warn('Phonect: engine server will be restored automatically on first use. (' + e.message + ')');
+  }
+}
+
 ensureElectron();
+ensureEngineServer();
 createLauncher();
 console.log('Phonect: mirroring uses the built-in Phonect engine.');
 console.log('Phonect: make sure adb (Android SDK Platform-Tools) is installed and on your PATH.');

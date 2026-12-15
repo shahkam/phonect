@@ -13,6 +13,8 @@ const { isUpdateAvailable, pickLatest } = require('../core/version');
 const { decideStage, stageSwitches } = require('../core/launch');
 const { dockBounds, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
 const { progressSnapshot } = require('../core/progress');
+const { ensureServerJar } = require('../core/server-jar');
+const { runSelfUpdate, friendlyUpdateError, UPDATE_COMMAND } = require('../core/self-update');
 
 const REPO = 'shahkam/phonect';
 let win = null;
@@ -243,7 +245,7 @@ function sendProgress(data) {
 function startProgress(title, detail, kind) {
   const op = { id: ++progressSeq, title, kind: kind || 'task', startedAt: Date.now(), child: null, canceled: false };
   activeProgress = op;
-  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update', state: 'start', title, detail: detail || '',
+  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update' || op.kind === 'update-install', state: 'start', title, detail: detail || '',
     received: 0, total: null, percent: null, speedBps: null, etaSec: null, cancellable: true });
   return op;
 }
@@ -251,7 +253,7 @@ function updateProgress(op, patch) {
   if (!op || activeProgress !== op) return;
   const snap = progressSnapshot({ received: patch.received || 0, total: patch.total || null,
     startedAt: op.startedAt });
-  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update', state: 'progress', title: patch.title || op.title,
+  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update' || op.kind === 'update-install', state: 'progress', title: patch.title || op.title,
     detail: patch.detail || '', received: snap.received, total: snap.total,
     percent: patch.percent != null ? patch.percent : snap.percent,
     speedBps: patch.speedBps != null ? patch.speedBps : snap.speedBps,
@@ -260,7 +262,7 @@ function updateProgress(op, patch) {
 function finishProgress(op, state, message) {
   if (!op || activeProgress !== op) return;
   activeProgress = null;
-  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update', state, title: op.title, detail: message || '',
+  sendProgress({ id: op.id, kind: op.kind, closable: op.kind === 'update' || op.kind === 'update-install', state, title: op.title, detail: message || '',
     percent: state === 'done' ? 100 : null, cancellable: false });
 }
 
@@ -277,9 +279,10 @@ function registerIpc() {
 
   ipcMain.handle('engine:status', () => engine.status());
   ipcMain.handle('progress:cancel', () => {
-    if (activeProgress && activeProgress.child) {
+    if (activeProgress && (activeProgress.child || activeProgress.abort)) {
       activeProgress.canceled = true;
-      activeProgress.child.kill();
+      if (activeProgress.child) activeProgress.child.kill();
+      if (activeProgress.abort) activeProgress.abort();
       return { ok: true };
     }
     return { ok: false };
@@ -295,7 +298,26 @@ function registerIpc() {
   ipcMain.handle('session:start', async (_e, serial, options) => {
     if (!ownEngine) ownEngine = new OwnEngineSession({ app, adbPath: engine.adb, log: logLine });
     send({ type: 'status', message: 'Starting Phonect engine…' });
-    const res = await withProgress('Starting mirroring', 'Sending Phonect server to phone…', 'session', () => ownEngine.start(serial, options, send));
+    const res = await withProgress('Starting mirroring', 'Sending Phonect server to phone…', 'session', async (op) => {
+      // The engine server jar ships with the app; if it is somehow
+      // missing it is restored automatically (embedded copy, else a
+      // download shown in the header progress bar + dialog).
+      const controller = new AbortController();
+      op.abort = () => controller.abort();
+      const jar = await ensureServerJar({
+        app, userDataDir: app.getPath('userData'), log: logLine,
+        signal: controller.signal,
+        onProgress: ({ received, total }) => updateProgress(op, {
+          title: 'Downloading Phonect engine', detail: 'Restoring engine component…',
+          received, total
+        })
+      });
+      if (!jar.ok) return jar;
+      if (jar.restored !== 'existing') {
+        updateProgress(op, { title: 'Starting mirroring', detail: 'Sending Phonect server to phone…' });
+      }
+      return ownEngine.start(serial, options, send, jar.path);
+    });
     if (res.ok) { openPanel(serial); return { ...res, inApp: true }; }
     const message = `Phonect engine could not start: ${res.error}. ` +
       'Check the phone connection and USB debugging, then try again. Details are in the session log.';
@@ -429,6 +451,51 @@ function registerIpc() {
       url: 'https://www.npmjs.com/package/phonect',
       installCommand: 'npm install -g --allow-scripts=phonect,electron phonect'
     };
+  });
+
+  // In-app update: the header Update button runs the npm install
+  // itself with header progress + dialog; no terminal needed.
+  ipcMain.handle('app:update-install', async (_e, targetVersion) => {
+    if (activeProgress && activeProgress.kind === 'update-install') {
+      return { ok: false, error: 'An update is already running.' };
+    }
+    if (app.isPackaged) {
+      // A packaged binary cannot be replaced by npm; send the user to
+      // the release downloads instead of pretending to update.
+      return { ok: false, packaged: true,
+        error: 'This is the packaged app; download the new version from GitHub Releases.',
+        url: `https://github.com/${REPO}/releases` };
+    }
+    const version = /^\d+\.\d+\.\d+$/.test(String(targetVersion || '')) ? String(targetVersion) : null;
+    logLine(`self-update started: ${UPDATE_COMMAND}`);
+    const op = startProgress(version ? `Updating to Phonect ${version}` : 'Updating Phonect',
+      'Contacting npm registry…', 'update-install');
+    const result = await runSelfUpdate({
+      onChild: (child) => { op.child = child; },
+      onLine: (line) => logLine(`[update] ${line}`),
+      onProgress: ({ percent, detail }) => updateProgress(op, { percent, detail })
+    });
+    if (op.canceled) {
+      finishProgress(op, 'canceled', 'Update canceled.');
+      logLine('self-update canceled by user');
+      return { ok: false, canceled: true, error: 'Update canceled.' };
+    }
+    if (result.ok) {
+      finishProgress(op, 'done', version ? `Phonect ${version} installed.` : 'Update installed.');
+      logLine('self-update finished OK; restart required');
+      return { ok: true, version, needsRestart: true };
+    }
+    const error = friendlyUpdateError(result.output, result.code);
+    finishProgress(op, 'error', error);
+    logLine(`self-update failed code=${result.code}: ${error}`);
+    return { ok: false, error, output: result.output.slice(-4000) };
+  });
+
+  ipcMain.handle('app:restart', () => {
+    logLine('restarting Phonect after update');
+    app.relaunch();
+    app.quit();
+    return { ok: true };
   });
 
   ipcMain.handle('app:open-external', (_e, url) => {

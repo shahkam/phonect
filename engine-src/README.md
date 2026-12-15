@@ -65,11 +65,18 @@ pressure), `17` KEY (keycode, action), `18` TEXT (UTF-8), `19` SCROLL
 
 ```sh
 engine-src/build-server.sh   # javac + d8 → engine-src/dist/phonect-server.jar
+npm run engine:embed         # refresh dist/phonect-server.jar.b64 (commit it!)
 node --test engine-src/host/test/
 ```
 
 The build script locates a JDK, `android.jar`, and `d8` from
 `JAVA_HOME` / `ANDROID_JAR` / `D8` or common SDK locations.
+
+End users never build anything: the jar ships in the npm package and
+the packaged app (electron-builder `extraResources`), and an embedded
+base64 copy (`dist/phonect-server.jar.b64`, committed in git) lets the
+app/postinstall restore the jar automatically if it is ever missing.
+`prepublishOnly` refuses to publish without a valid jar.
 
 ## Run (experimental)
 

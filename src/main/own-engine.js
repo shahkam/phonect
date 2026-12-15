@@ -9,19 +9,15 @@ const path = require('node:path');
 const { OwnEngineClient } = require('../../engine-src/host/client');
 const { extractSpsPps, avcCFromSpsPps, codecStringFromSps, annexBToAvcc } =
   require('../../engine-src/host/annexb');
+const { findServerJar, jarCandidates, MISSING_ERROR } = require('../core/server-jar');
 
 function ownEngineEnabled(env = process.env) {
   return true; // only engine — no third-party fallback
 }
 
-function serverJarPath(app) {
-  const candidates = [];
-  if (process.env.PHONECT_SERVER_JAR) candidates.push(process.env.PHONECT_SERVER_JAR);
-  if (app && app.isPackaged) {
-    candidates.push(path.join(process.resourcesPath, 'engine', 'phonect-server.jar'));
-  }
-  candidates.push(path.join(__dirname, '..', '..', 'engine-src', 'dist', 'phonect-server.jar'));
-  return candidates.find((p) => fs.existsSync(p)) || candidates[candidates.length - 1];
+function serverJarPath(app, userDataDir) {
+  const opts = { app, userDataDir };
+  return findServerJar(opts) || jarCandidates(opts).pop();
 }
 
 class OwnEngineSession {
@@ -36,11 +32,13 @@ class OwnEngineSession {
     this.codec = null;
   }
 
-  async start(serial, options, onEvent) {
+  async start(serial, options, onEvent, jarPath) {
     if (this.client) return { ok: false, error: 'A session is already running. Stop it first.' };
-    const jar = serverJarPath(this.app);
+    const jar = jarPath || serverJarPath(this.app);
     if (!fs.existsSync(jar)) {
-      return { ok: false, error: 'Phonect engine server not built. Run engine-src/build-server.sh.' };
+      // main.js restores the jar automatically before calling start();
+      // reaching here means that restore already failed.
+      return { ok: false, error: MISSING_ERROR };
     }
     const client = new OwnEngineClient({
       adbPath: this.adbPath,

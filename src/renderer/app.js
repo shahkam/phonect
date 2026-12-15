@@ -58,14 +58,14 @@ function renderProgress(ev) {
     if (ev.detail) log(ev.detail);
     setTimeout(() => {
       bar.classList.add('hidden'); overlay.classList.add('hidden');
-      if (ev.kind === 'update' && ev.state === 'done') $('updateBannerFill').classList.remove('indeterminate'), $('updateBannerFill').style.width = '100%';
+      if ((ev.kind === 'update' || ev.kind === 'update-install') && ev.state === 'done') $('updateBannerFill').classList.remove('indeterminate'), $('updateBannerFill').style.width = '100%';
       progressUi.activeId = null; progressUi.dialogHidden = false;
     }, ev.state === 'done' ? 650 : 250);
     return;
   }
   progressUi.activeId = ev.id;
   bar.classList.remove('hidden');
-  if (ev.kind === 'update') {
+  if (ev.kind === 'update' || ev.kind === 'update-install') {
     const banner = $('updateBanner');
     banner.classList.remove('hidden');
     $('updateBannerTitle').textContent = ev.title || 'Checking for updates';
@@ -73,6 +73,9 @@ function renderProgress(ev) {
     const bf = $('updateBannerFill');
     bf.classList.toggle('indeterminate', ev.percent == null);
     bf.style.width = ev.percent == null ? '' : `${ev.percent}%`;
+    // Installing also shows the progress dialog (Hide keeps the
+    // header banner + top bar; the banner ✕ closes the banner only).
+    if (ev.kind === 'update-install' && !progressUi.dialogHidden) overlay.classList.remove('hidden');
   } else if (!progressUi.dialogHidden) overlay.classList.remove('hidden');
   $('progressTitle').textContent = ev.title || 'Working…';
   $('progressDetail').textContent = ev.detail || '';
@@ -436,6 +439,42 @@ function bind() {
   $('githubBtn').addEventListener('click', () => api.openExternal('https://github.com/shahkam/phonect'));
   $('releasesBtn').addEventListener('click', () => api.openExternal('https://github.com/shahkam/phonect/releases'));
   $('issuesBtn').addEventListener('click', () => api.openExternal('https://github.com/shahkam/phonect/issues'));
+  async function runInAppUpdate(latest) {
+    const act = $('updateBannerAction');
+    act.disabled = true;
+    act.textContent = 'Updating…';
+    $('updateBannerTitle').textContent = `Updating to Phonect ${latest}`;
+    $('updateBannerDetail').textContent = 'Contacting npm registry…';
+    log(`Updating Phonect to ${latest}…`);
+    let res;
+    try { res = await api.installUpdate(latest); }
+    catch (e) { res = { ok: false, error: e.message }; }
+    if (res.ok) {
+      $('updateBannerTitle').textContent = `Phonect ${latest} installed`;
+      $('updateBannerDetail').textContent = 'Restart Phonect to finish the update.';
+      log(`Phonect ${latest} installed. Restart to finish.`);
+      toast(`Phonect ${latest} installed — restart to finish`);
+      act.textContent = 'Restart Phonect';
+      act.disabled = false;
+      act.classList.remove('hidden');
+      act.onclick = () => api.restartApp();
+    } else if (res.packaged) {
+      $('updateBannerTitle').textContent = 'Download the new version';
+      $('updateBannerDetail').textContent = res.error;
+      act.textContent = 'Open Releases';
+      act.disabled = false;
+      act.onclick = () => api.openExternal(res.url);
+    } else {
+      $('updateBannerTitle').textContent = res.canceled ? 'Update canceled' : 'Update failed';
+      $('updateBannerDetail').textContent = res.error || 'Update failed. Details are in the log.';
+      if (res.output) for (const line of res.output.split('\n').slice(-12)) if (line.trim()) log(line.trim());
+      log(res.error || 'Update failed.');
+      act.textContent = 'Retry update';
+      act.disabled = false;
+      act.classList.remove('hidden');
+      act.onclick = () => runInAppUpdate(latest);
+    }
+  }
   $('updateBannerClose').addEventListener('click', () => $('updateBanner').classList.add('hidden'));
   $('updateBtn').addEventListener('click', async () => {
     const banner = $('updateBanner');
@@ -448,10 +487,12 @@ function bind() {
     if (!res.ok) { $('updateBannerTitle').textContent = 'Update check failed'; $('updateBannerDetail').textContent = res.error; }
     else if (res.updateAvailable) {
       $('updateBannerTitle').textContent = `Phonect ${res.latest} is available`;
-      $('updateBannerDetail').textContent = res.installCommand;
+      $('updateBannerDetail').textContent = 'Click Update — Phonect installs it for you, no terminal needed.';
       const act = $('updateBannerAction');
+      act.textContent = 'Update';
+      act.disabled = false;
       act.classList.remove('hidden');
-      act.onclick = () => api.openExternal(res.url);
+      act.onclick = () => runInAppUpdate(res.latest);
     } else { $('updateBannerTitle').textContent = `Phonect ${res.current} is up to date`; $('updateBannerDetail').textContent = ''; }
   });
 
@@ -470,6 +511,14 @@ function bind() {
   if (api.onProgress) api.onProgress(renderProgress);
   if (params.get('progress') === 'update') {
     renderProgress({ id: 2, kind: 'update', closable: true, state: 'progress', title: 'Checking for updates', detail: 'Contacting npm and GitHub…', percent: null, cancellable: false });
+  }
+  if (params.get('progress') === 'update-install') {
+    $('updateBannerAction').textContent = 'Updating…';
+    $('updateBannerAction').disabled = true;
+    $('updateBannerAction').classList.remove('hidden');
+    renderProgress({ id: 3, kind: 'update-install', closable: true, state: 'progress',
+      title: 'Updating to Phonect 1.2.3', detail: 'http fetch GET 200 https://registry.npmjs.org/phonect/-/phonect-1.2.3.tgz',
+      percent: 45, cancellable: true });
   }
   if (params.get('progress') === 'demo') {
     renderProgress({ id: 1, state: 'progress', title: 'Sending files to phone',

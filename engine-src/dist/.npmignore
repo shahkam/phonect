@@ -1,0 +1,3 @@
+# Intentionally empty: phonect-server.jar and its embedded .b64 copy in
+# this folder must ship in the npm package (see package.json "files"),
+# even though dist/ is gitignored.
