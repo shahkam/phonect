@@ -15,4 +15,10 @@ function isUpdateAvailable(current, latest) {
   return Boolean(latest) && compareVersions(latest, current) > 0;
 }
 
-module.exports = { compareVersions, isUpdateAvailable };
+function pickLatest(versions) {
+  return (versions || []).filter(Boolean)
+    .map((x) => String(x).replace(/^v/, ''))
+    .sort(compareVersions).pop() || '';
+}
+
+module.exports = { compareVersions, isUpdateAvailable, pickLatest };

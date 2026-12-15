@@ -7,7 +7,7 @@ const { Engine } = require('./engine');
 const { OwnEngineSession, ownEngineEnabled } = require('./own-engine');
 const { DEFAULT_OPTIONS, PRESETS } = require('../core/presets');
 const { normalizeOptions } = require('../core/args');
-const { isUpdateAvailable } = require('../core/version');
+const { isUpdateAvailable, pickLatest } = require('../core/version');
 const { decideStage, stageSwitches } = require('../core/launch');
 const { dockBounds, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
 
@@ -332,27 +332,24 @@ function registerIpc() {
   }));
 
   ipcMain.handle('app:update', async () => {
-    try {
-      const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-        headers: { accept: 'application/vnd.github+json', 'user-agent': 'Phonect' }
-      });
-      if (!res.ok) return { ok: false, error: `GitHub answered ${res.status}` };
-      const data = await res.json();
-      const latest = String(data.tag_name || '').replace(/^v/, '');
-      return {
-        ok: true,
-        current: app.getVersion(),
-        latest,
-        updateAvailable: isUpdateAvailable(app.getVersion(), latest),
-        url: data.html_url || `https://github.com/${REPO}/releases`
-      };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
+    const sources = [
+      fetch('https://registry.npmjs.org/phonect/latest', { headers: { accept: 'application/json', 'user-agent': 'Phonect' } })
+        .then(async (r) => (r.ok ? (await r.json()).version : null)).catch(() => null),
+      fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Phonect' } })
+        .then(async (r) => (r.ok ? (await r.json()).tag_name : null)).catch(() => null)
+    ];
+    const latest = pickLatest(await Promise.all(sources));
+    if (!latest) return { ok: false, error: 'Could not reach npm or GitHub' };
+    return {
+      ok: true, current: app.getVersion(), latest,
+      updateAvailable: isUpdateAvailable(app.getVersion(), latest),
+      url: 'https://www.npmjs.com/package/phonect',
+      installCommand: 'npm install -g --allow-scripts=phonect,electron phonect'
+    };
   });
 
   ipcMain.handle('app:open-external', (_e, url) => {
-    if (/^https:\/\/(github\.com|developer\.android\.com)\//.test(String(url))) {
+    if (/^https:\/\/(github\.com|developer\.android\.com|www\.npmjs\.com)\//.test(String(url))) {
       shell.openExternal(url);
       return { ok: true };
     }

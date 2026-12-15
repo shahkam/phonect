@@ -384,7 +384,7 @@ function bind() {
     toast('Checking for updates…');
     const res = await api.checkUpdate();
     if (!res.ok) toast(`Update check failed: ${res.error}`, true);
-    else if (res.updateAvailable) { toast(`Phonect ${res.latest} is available`); api.openExternal(res.url); }
+    else if (res.updateAvailable) { toast(`Phonect ${res.latest} is available — update: ${res.installCommand}`); api.openExternal(res.url); }
     else toast(`Phonect ${res.current} is up to date`);
   });
 
