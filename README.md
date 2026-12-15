@@ -34,16 +34,17 @@ Or run it without installing:
 npx phonect
 ```
 
-The mirroring engine (Phonect engine + adb) is downloaded automatically during
-install. If that download is interrupted, run `phonect --fetch-engine`
-(or just start Phonect — it fetches the engine on first launch).
+Mirroring uses Phonect's own proprietary engine, shipped in the package.
+You also need **adb** (Android SDK Platform-Tools) installed and on your
+PATH: https://developer.android.com/tools/releases/platform-tools
 `phonect --help` and `phonect --version` work as expected.
 
 ### Installer downloads
 
 Grab the latest build from the
 [**Releases page**](https://github.com/shahkam/phonect/releases/latest).
-The mirroring engine is bundled — nothing else to install.
+Mirroring uses Phonect's own proprietary engine. You also need adb
+(Android SDK Platform-Tools) installed and on your PATH.
 
 | Platform | File |
 |---|---|
@@ -100,7 +101,6 @@ Full instructions: [Installation guide](docs/INSTALL.md) ·
 
 ```bash
 npm ci            # install dependencies
-npm run engine    # fetch the mirroring engine (Phonect engine + adb) into ./engine
 npm start         # run the app
 npm test          # unit tests
 npm run check     # static checks
@@ -121,6 +121,6 @@ developer who built this platform independently, end to end.
 ## License
 
 Phonect is released under the [MIT License](LICENSE).
-Mirroring is powered by the open-source
-open-source mirroring engine and Android Debug Bridge (see NOTICE.md)
-(Apache-2.0) — see [NOTICE.md](NOTICE.md).
+Mirroring is powered by Phonect's own proprietary engine
+(see `engine-src/LICENSE`). Phonect talks to the phone through your
+system adb (Android SDK Platform-Tools), which is not bundled.

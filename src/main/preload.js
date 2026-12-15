@@ -4,6 +4,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('phonect', {
   engineStatus: () => ipcRenderer.invoke('engine:status'),
+  cancelProgress: () => ipcRenderer.invoke('progress:cancel'),
+  onProgress: (cb) => ipcRenderer.on('progress:event', (_e, data) => cb(data)),
   listDevices: () => ipcRenderer.invoke('devices:list'),
   connectWifi: (host, port) => ipcRenderer.invoke('devices:connect', host, port),
   pairWifi: (host, port, code) => ipcRenderer.invoke('devices:pair', host, port, code),

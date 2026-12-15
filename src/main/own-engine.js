@@ -1,11 +1,8 @@
 'use strict';
 
-// Phonect's own clean-room mirroring engine (engine-src/). This is the
-// DEFAULT mirroring path: the stream renders inside the app's device
-// frame next to the emulator panel. If it fails to start, main.js
-// falls back to the bundled engine's external window and tells the
-// user. Set PHONECT_OWN_ENGINE=0 to skip straight to the bundled
-// engine. See engine-src/README.md.
+// Phonect's own proprietary mirroring engine (engine-src/) — the only
+// mirroring engine in Phonect. The stream renders inside the app's
+// device frame next to the emulator panel. See engine-src/README.md.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,7 +11,7 @@ const { extractSpsPps, avcCFromSpsPps, codecStringFromSps, annexBToAvcc } =
   require('../../engine-src/host/annexb');
 
 function ownEngineEnabled(env = process.env) {
-  return env.PHONECT_OWN_ENGINE !== '0';
+  return true; // only engine — no third-party fallback
 }
 
 function serverJarPath(app) {
@@ -99,7 +96,7 @@ class OwnEngineSession {
       const wasLive = this.live;
       if (this.client === client) { this.client = null; this.serial = null; this.live = false; }
       // A failed start also closes; don't tell the UI the session
-      // ended when main.js is about to fall back to the bundled engine.
+      // ended when main.js is about to fall back to the external window.
       if (wasLive) onEvent({ type: 'closed', code: 0 });
     });
 
@@ -107,7 +104,7 @@ class OwnEngineSession {
       await client.start();
       // TCP up is not enough: only call it started once the server
       // actually streams (HELLO). Otherwise main.js falls back to
-      // the bundled engine instead of leaving a black frame.
+      // the external window instead of leaving a black frame.
       const hello = await Promise.race([
         helloSeen,
         new Promise((resolve) => setTimeout(() => resolve(null), 12000))

@@ -2,9 +2,9 @@
 'use strict';
 
 // Phonect CLI launcher — installed as the `phonect` command by npm
-// (`npm install -g phonect` / `npx phonect`). Starts the Electron app;
-// the Phonect mirroring engine is fetched by postinstall, or on
-// demand with `phonect --fetch-engine`.
+// (`npm install -g phonect` / `npx phonect`). Starts the Electron app.
+// Mirroring uses Phonect's own proprietary engine; the phone link
+// uses your system adb (Android SDK Platform-Tools).
 
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -21,26 +21,14 @@ Usage:
   phonect              Start the Phonect app
   phonect --help       Show this help
   phonect --version    Show the Phonect version
-  phonect --fetch-engine
-                       Download the Phonect mirroring engine
-                       into the installed package
 
 Install:
   npm install -g phonect   then run: phonect
   npx phonect              run without installing
 
+Requires adb (Android SDK Platform-Tools) on your PATH.
 On the phone, enable Developer options -> USB debugging, plug it in
 (or connect over Wi-Fi from the app) and press "Start mirroring".`);
-}
-
-function fetchEngine() {
-  const script = path.join(root, 'scripts', 'fetch-engine.mjs');
-  const child = spawn(process.execPath, [script], { stdio: 'inherit' });
-  child.on('error', (err) => {
-    console.error(`Could not fetch the mirroring engine: ${err.message}`);
-    process.exit(1);
-  });
-  child.on('exit', (code) => process.exit(code ?? 1));
 }
 
 function electronBinary() {
@@ -75,21 +63,6 @@ function startApp(extraArgs, { sandboxRetried = false, electronRepaired = false 
     }
     console.error('Electron runtime not found. Reinstall Phonect: npm install -g phonect');
     process.exit(1);
-  }
-  const engineBin = path.join(root, 'engine',
-    process.platform === 'win32' ? 'phonect-engine.exe' : 'phonect-engine');
-  if (!fs.existsSync(engineBin)) {
-    console.error('Mirroring engine is not downloaded yet. Fetching it now...');
-    const script = path.join(root, 'scripts', 'fetch-engine.mjs');
-    const fetchChild = spawn(process.execPath, [script], { stdio: 'inherit' });
-    fetchChild.on('exit', (code) => {
-      if (code !== 0) {
-        console.error('Engine download failed. Check your connection and run: phonect --fetch-engine');
-        process.exit(1);
-      }
-      startApp(extraArgs, { sandboxRetried, electronRepaired });
-    });
-    return;
   }
   const launchArgs = [root, ...extraArgs];
   // Electron refuses to run as root without --no-sandbox (containers/CI).
@@ -127,5 +100,4 @@ function startApp(extraArgs, { sandboxRetried = false, electronRepaired = false 
 
 if (args.includes('--help') || args.includes('-h')) printHelp();
 else if (args.includes('--version') || args.includes('-v')) console.log(pkg.version);
-else if (args.includes('--fetch-engine')) fetchEngine();
 else startApp(args);

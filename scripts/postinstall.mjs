@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// npm postinstall: make sure the Electron runtime is present and fetch
-// the Phonect mirroring engine (+ adb) so `npm install -g phonect` /
-// `npx phonect` works out of the box.
+// npm postinstall: make sure the Electron runtime is present and
+// create the app launcher icon. Mirroring uses Phonect's own engine
+// (shipped in the package); adb comes from the user's system.
 // Never fails the install: on error it prints how to retry.
 //
 // Why the Electron check: electron-builder only allows electron in
@@ -17,8 +17,6 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const engineBin = path.join(root, 'engine',
-  process.platform === 'win32' ? 'phonect-engine.exe' : 'phonect-engine');
 
 function electronBinary() {
   try {
@@ -105,28 +103,6 @@ function createLauncher() {
 
 ensureElectron();
 createLauncher();
-
-if (process.env.PHONECT_SKIP_ENGINE === '1') {
-  console.log('Phonect: skipping engine download (PHONECT_SKIP_ENGINE=1).');
-  console.log('Run `phonect --fetch-engine` before first use.');
-  process.exit(0);
-}
-if (process.env.CI) {
-  // CI fetches the engine explicitly per target architecture.
-  process.exit(0);
-}
-if (fs.existsSync(engineBin)) {
-  process.exit(0);
-}
-
-console.log('Phonect: downloading the Phonect mirroring engine (+ adb)...');
-const result = spawnSync(process.execPath,
-  [path.join(root, 'scripts', 'fetch-engine.mjs')], { stdio: 'inherit' });
-if (result.status !== 0) {
-  console.warn('');
-  console.warn('Phonect: the mirroring engine could not be downloaded now.');
-  console.warn('Phonect is installed, but mirroring needs the engine.');
-  console.warn('Check your internet connection, then run:  phonect --fetch-engine');
-  console.warn('(It is also fetched automatically on first launch.)');
-}
+console.log('Phonect: mirroring uses the built-in Phonect engine.');
+console.log('Phonect: make sure adb (Android SDK Platform-Tools) is installed and on your PATH.');
 process.exit(0);

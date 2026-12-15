@@ -14,7 +14,7 @@ test('typed text escapes spaces, percent and shell metacharacters', () => {
   assert.equal(encodeInputText('a;b|c&d'), 'a\\;b\\|c\\&d');
 });
 
-test('missing engine binary gives an actionable message', () => {
-  const msg = cleanError({ stderr: '', error: 'spawn phonect-engine ENOENT' });
+test('missing adb gives an actionable message', () => {
+  const msg = cleanError({ stderr: '', error: 'spawn adb ENOENT' });
   assert.match(msg, /not found/i);
 });

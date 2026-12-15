@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const required = [
-  'package.json', 'README.md', 'LICENSE', 'NOTICE.md',
+  'package.json', 'README.md', 'LICENSE',
   'src/main/main.js', 'src/main/preload.js', 'src/main/engine.js',
   'src/renderer/index.html', 'src/renderer/styles.css', 'src/renderer/app.js',
-  'src/renderer/panel.html', 'src/renderer/panel.css', 'src/renderer/panel.js', 'src/core/panel.js',
+  'src/renderer/panel.html', 'src/renderer/panel.css', 'src/renderer/panel.js', 'src/core/panel.js', 'src/core/progress.js',
   'assets/icon.svg', 'bin/phonect.js', 'scripts/postinstall.mjs', 'docs/INSTALL.md', 'docs/USER_GUIDE.md',
   'build-resources/after-install.sh', 'build-resources/after-remove.sh', 'src/core/launch.js',
   'docs/screenshots/phonect-windows.svg', 'docs/screenshots/phonect-macos.svg',

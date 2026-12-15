@@ -30,6 +30,57 @@ function log(line) {
   el.scrollTop = el.scrollHeight;
 }
 
+/* ---------- Download progress: top bar + dialog ---------- */
+const progressUi = { activeId: null, dialogHidden: false };
+function fmtBytes(n) {
+  if (n == null || !Number.isFinite(n)) return '—';
+  if (n < 1024) return `${Math.round(n)} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let v = n / 1024; let u = units[0];
+  for (let i = 1; i < units.length && v >= 1024; i += 1) { v /= 1024; u = units[i]; }
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u}`;
+}
+function fmtEta(sec) {
+  if (sec == null || !Number.isFinite(sec)) return '—';
+  if (sec < 60) return `${Math.max(1, Math.round(sec))}s left`;
+  return `${Math.floor(sec / 60)}m ${String(Math.round(sec % 60)).padStart(2, '0')}s left`;
+}
+function renderProgress(ev) {
+  const bar = $('topProgress'); const fill = $('topProgressFill');
+  const overlay = $('progressOverlay');
+  if (ev.state === 'done' || ev.state === 'error' || ev.state === 'canceled') {
+    if (ev.state === 'done') {
+      fill.classList.remove('indeterminate'); fill.style.width = '100%';
+      $('progressFill').classList.remove('indeterminate');
+      $('progressFill').style.width = '100%';
+      $('progressPercent').textContent = '100%';
+    }
+    if (ev.detail) log(ev.detail);
+    setTimeout(() => {
+      bar.classList.add('hidden'); overlay.classList.add('hidden');
+      progressUi.activeId = null; progressUi.dialogHidden = false;
+    }, ev.state === 'done' ? 650 : 250);
+    return;
+  }
+  progressUi.activeId = ev.id;
+  bar.classList.remove('hidden');
+  if (!progressUi.dialogHidden) overlay.classList.remove('hidden');
+  $('progressTitle').textContent = ev.title || 'Working…';
+  $('progressDetail').textContent = ev.detail || '';
+  const indeterminate = ev.percent == null;
+  for (const el of [fill, $('progressFill')]) {
+    el.classList.toggle('indeterminate', indeterminate);
+    el.style.width = indeterminate ? '' : `${Math.max(0, Math.min(100, ev.percent)).toFixed(1)}%`;
+  }
+  $('progressPercent').textContent = indeterminate ? '…' : `${Math.floor(ev.percent)}%`;
+  $('progressBytes').textContent = ev.total
+    ? `${fmtBytes(ev.received)} / ${fmtBytes(ev.total)}`
+    : (ev.received ? fmtBytes(ev.received) : '—');
+  $('progressSpeed').textContent = ev.speedBps ? `${fmtBytes(ev.speedBps)}/s` : '—';
+  $('progressEta').textContent = fmtEta(ev.etaSec);
+  $('progressCancelBtn').disabled = !ev.cancellable;
+}
+
 let toastId = null;
 function toast(message, isError = false) {
   const el = $('toast');
@@ -270,10 +321,7 @@ async function startSession() {
   const res = await api.startSession(device.serial, settings, title);
   if (res.ok) {
     setRunning(true);
-    log(res.inApp
-      ? `Mirroring ${device.model || device.serial} in-app — emulator panel opened beside the window.`
-      : `Mirroring ${device.model || device.serial} in the bundled engine window (fallback).`);
-    if (!res.inApp) toast('In-app mirroring unavailable — using bundled engine window', true);
+    log(`Mirroring ${device.model || device.serial} with the Phonect engine — emulator panel opened beside the window.`);
   }
   else { toast(res.error || 'Could not start', true); log(res.error || 'Start failed'); }
 }
@@ -388,6 +436,25 @@ function bind() {
     else toast(`Phonect ${res.current} is up to date`);
   });
 
+  $('progressCancelBtn').addEventListener('click', async () => {
+    $('progressCancelBtn').disabled = true;
+    if (api.cancelProgress) await api.cancelProgress();
+  });
+  $('progressHideBtn').addEventListener('click', () => {
+    progressUi.dialogHidden = true;
+    $('progressOverlay').classList.add('hidden');
+  });
+  $('topProgress').addEventListener('click', () => {
+    progressUi.dialogHidden = false;
+    if (progressUi.activeId != null) $('progressOverlay').classList.remove('hidden');
+  });
+  if (api.onProgress) api.onProgress(renderProgress);
+  if (params.get('progress') === 'demo') {
+    renderProgress({ id: 1, state: 'progress', title: 'Sending files to phone',
+      detail: 'video.mp4', received: 7.7 * 1048576, total: 12.4 * 1048576,
+      percent: 62, speedBps: 2.3 * 1048576, etaSec: 2, cancellable: true });
+  }
+
   if (api.onSessionEvent) {
     api.onSessionEvent((event) => {
       if (event.type === 'log') log(event.line);
@@ -457,16 +524,16 @@ async function init() {
   state.presets = presets;
   $('aboutVersion').textContent = info.version;
   $('aboutPlatform').textContent = `${info.platform} (${info.arch})`;
-  const ready = engine.mirror.found && engine.adb.found;
+  const ready = engine.adb.found;
   $('aboutEngine').textContent = ready
-    ? `Phonect engine ${engine.mirror.version} · adb ${engine.adb.version}` : 'Not found';
+    ? `Phonect proprietary engine · adb ${engine.adb.version}` : 'adb not found';
   const badge = $('engineBadge');
-  badge.textContent = ready ? `Engine ready · Phonect engine ${engine.mirror.version}` : 'Engine missing — reinstall Phonect';
+  badge.textContent = ready ? 'Phonect engine ready' : 'adb not found — install Platform-Tools';
   badge.classList.add(ready ? 'ok' : 'bad');
   applySettings();
   await refreshDevices(true);
   log(`Phonect ${info.version} ready on ${info.platform}.`);
-  if (!ready) log('Mirroring engine not found. Reinstall Phonect, or reinstall Phonect.');
+  if (!ready) log(engine.guidance || 'adb not found. Install Android SDK Platform-Tools.');
   setInterval(() => { if (!state.running) refreshDevices(true); }, 6000);
 }
 

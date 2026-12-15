@@ -4,9 +4,10 @@ const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseDevices, parseBattery, parseProps, summarizeProps, parseVersion } = require('../core/parse');
-const { buildSessionArgs, KEY_EVENTS } = require('../core/args');
+const { KEY_EVENTS } = require('../core/args');
 const { isSerial, isHost, isPort, isPairingCode } = require('../core/validate');
 const { buildToolArgs } = require('../core/tools');
+const { parseAdbPercent } = require('../core/progress');
 
 const exe = (name) => (process.platform === 'win32' ? `${name}.exe` : name);
 
@@ -23,21 +24,27 @@ function encodeInputText(value) {
     .replace(/([&|;<>()$`\\"'])/g, '\\$1');
 }
 
-function candidateDirs(app) {
-  const dirs = [];
-  if (process.env.PHONECT_ENGINE_DIR) dirs.push(process.env.PHONECT_ENGINE_DIR);
-  if (app && app.isPackaged) dirs.push(path.join(process.resourcesPath, 'engine'));
-  dirs.push(path.join(__dirname, '..', '..', 'engine'));
-  if (app) dirs.push(path.join(app.getAppPath(), 'engine'));
-  return dirs;
-}
+const os = require('node:os');
 
-function findBinary(app, name) {
-  for (const dir of candidateDirs(app)) {
-    const full = path.join(dir, exe(name));
-    if (fs.existsSync(full)) return full;
+/** Locate adb: explicit env, then common Android SDK locations, then PATH.
+ *  Phonect does not bundle adb; install Android SDK Platform-Tools. */
+function findAdb() {
+  const candidates = [];
+  if (process.env.PHONECT_ADB) candidates.push(process.env.PHONECT_ADB);
+  if (process.env.ADB) candidates.push(process.env.ADB);
+  const home = os.homedir();
+  const sdkRoots = [
+    process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT,
+    path.join(home, 'Android', 'Sdk'),
+    path.join(home, 'Library', 'Android', 'sdk'),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk'),
+    '/usr/lib/android-sdk', '/opt/android-sdk', '/usr/local/lib/android-sdk'
+  ].filter(Boolean);
+  for (const rootDir of sdkRoots) candidates.push(path.join(rootDir, 'platform-tools', exe('adb')));
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
   }
-  return exe(name); // fall back to PATH
+  return exe('adb'); // fall back to PATH
 }
 
 function run(file, args, { timeout = 20000, binary = false } = {}) {
@@ -59,23 +66,46 @@ function run(file, args, { timeout = 20000, binary = false } = {}) {
   });
 }
 
+/** Run adb streaming output; reports adb's own [ nn%] progress and
+ *  hands the child to onChild so the caller can cancel it. */
+function runStreaming(file, args, { timeout = 10 * 60 * 1000, onProgress, onChild } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(file, args, { windowsHide: true });
+    if (onChild) onChild(child);
+    let stdout = ''; let stderr = ''; let settled = false;
+    const timer = setTimeout(() => child.kill(), timeout);
+    const onData = (buf, isErr) => {
+      const text = String(buf);
+      if (isErr) stderr += text; else stdout += text;
+      const percent = parseAdbPercent(text);
+      if (percent != null && onProgress) onProgress(percent);
+    };
+    child.stdout.on('data', (b) => onData(b, false));
+    child.stderr.on('data', (b) => onData(b, true));
+    child.on('error', (err) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      resolve({ ok: false, code: 0, stdout, stderr, error: err.message, canceled: child.killed });
+    });
+    child.on('close', (code) => {
+      if (settled) return; settled = true; clearTimeout(timer);
+      resolve({ ok: code === 0, code: code || 0, stdout, stderr, error: '', canceled: child.killed && code !== 0 });
+    });
+  });
+}
+
 class Engine {
   constructor(app, log) {
     this.app = app;
     this.log = log || (() => {});
-    this.mirror = findBinary(app, 'phonect-engine');
-    this.adb = findBinary(app, 'adb');
-    this.session = null; // { child, serial, startedAt }
+    this.adb = findAdb();
   }
 
   async status() {
-    const [mirror, adb] = await Promise.all([
-      run(this.mirror, ['--version'], { timeout: 8000 }),
-      run(this.adb, ['version'], { timeout: 8000 })
-    ]);
+    const adb = await run(this.adb, ['version'], { timeout: 8000 });
     return {
-      mirror: { found: mirror.ok, version: parseVersion(mirror.stdout), path: this.mirror },
       adb: { found: adb.ok, version: parseVersion(adb.stdout), path: this.adb },
+      guidance: adb.ok ? '' :
+        'adb not found. Install Android SDK Platform-Tools and make sure adb is on your PATH: https://developer.android.com/tools/releases/platform-tools',
       platform: process.platform,
       arch: process.arch
     };
@@ -133,59 +163,6 @@ class Engine {
     return { ok: res.ok, message: `${res.stdout} ${res.stderr}`.trim() || cleanError(res) };
   }
 
-  startSession(serial, options, title, onEvent) {
-    if (this.session) return { ok: false, error: 'A session is already running. Stop it first.' };
-    let args;
-    try {
-      args = buildSessionArgs(serial, options, title);
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
-    if (this.mirror.includes(path.sep) && !fs.existsSync(this.mirror)) {
-      return { ok: false, error: 'Mirroring engine not found. Reinstall Phonect.' };
-    }
-    this.log(`session start: ${this.mirror} ${args.join(' ')}`);
-    const engineDir = path.dirname(path.resolve(this.mirror));
-    const child = spawn(this.mirror, args, {
-      windowsHide: true,
-      cwd: fs.existsSync(engineDir) ? engineDir : undefined,
-      env: { ...process.env, ADB: path.resolve(this.adb) }
-    });
-    this.session = { child, serial, startedAt: Date.now() };
-    let finished = false;
-    const finish = (event) => {
-      if (finished) return;
-      finished = true;
-      if (this.session && this.session.child === child) this.session = null;
-      onEvent(event);
-    };
-
-    const forward = (chunk) => {
-      for (const line of String(chunk).split(/\r?\n/)) {
-        if (line.trim()) onEvent({ type: 'log', line: line.trim() });
-      }
-    };
-    child.stdout.on('data', forward);
-    child.stderr.on('data', forward);
-    child.on('error', (err) => {
-      finish({ type: 'error', message: `Could not start the mirroring engine: ${err.message}` });
-    });
-    child.on('close', (code) => finish({ type: 'closed', code }));
-    return { ok: true, args };
-  }
-
-  stopSession() {
-    if (!this.session) return { ok: true };
-    this.session.child.kill();
-    this.session = null;
-    return { ok: true };
-  }
-
-  sessionInfo() {
-    if (!this.session) return { running: false };
-    return { running: true, serial: this.session.serial, startedAt: this.session.startedAt };
-  }
-
   async key(serial, name) {
     if (!isSerial(serial) || !KEY_EVENTS[name]) return { ok: false, error: 'Invalid action.' };
     const res = await this.adbRun(['-s', serial, 'shell', 'input', 'keyevent', KEY_EVENTS[name]]);
@@ -218,22 +195,24 @@ class Engine {
     return { ok: true, path: filePath, bytes: res.stdout.length };
   }
 
-  async pushFile(serial, localPath) {
+  async pushFile(serial, localPath, opts = {}) {
     if (!isSerial(serial)) return { ok: false, error: 'Invalid device.' };
     if (!fs.existsSync(localPath)) return { ok: false, error: 'File not found.' };
     const name = path.basename(localPath);
-    const res = await this.adbRun(['-s', serial, 'push', localPath, `/sdcard/Download/${name}`], { timeout: 10 * 60 * 1000 });
-    return { ok: res.ok, message: `${res.stdout} ${res.stderr}`.trim() || cleanError(res), target: `/sdcard/Download/${name}` };
+    const res = await runStreaming(this.adb,
+      ['-s', serial, 'push', localPath, `/sdcard/Download/${name}`], opts);
+    return { ok: res.ok, canceled: res.canceled,
+      message: `${res.stdout} ${res.stderr}`.trim() || cleanError(res), target: `/sdcard/Download/${name}` };
   }
 
-  async installApk(serial, localPath) {
+  async installApk(serial, localPath, opts = {}) {
     if (!isSerial(serial)) return { ok: false, error: 'Invalid device.' };
     if (!/\.apk$/i.test(localPath || '') || !fs.existsSync(localPath)) {
       return { ok: false, error: 'Choose a valid .apk file.' };
     }
-    const res = await this.adbRun(['-s', serial, 'install', '-r', localPath], { timeout: 10 * 60 * 1000 });
+    const res = await runStreaming(this.adb, ['-s', serial, 'install', '-r', localPath], opts);
     const text = `${res.stdout} ${res.stderr}`.trim();
-    return { ok: /Success/i.test(text), message: text || cleanError(res) };
+    return { ok: /Success/i.test(text), canceled: res.canceled, message: text || cleanError(res) };
   }
 
   async tool(serial, action, value) {
@@ -258,8 +237,8 @@ class Engine {
 
 function cleanError(res) {
   const text = `${res.stderr || ''} ${res.error || ''}`.trim();
-  if (/ENOENT/.test(text)) return 'Engine binary not found. Reinstall Phonect or reinstall Phonect.';
+  if (/ENOENT/.test(text)) return 'adb not found. Install Android SDK Platform-Tools and make sure adb is on your PATH.';
   return text.split('\n')[0] || '';
 }
 
-module.exports = { Engine, findBinary, cleanError, shellQuote, encodeInputText };
+module.exports = { Engine, findAdb, cleanError, shellQuote, encodeInputText };

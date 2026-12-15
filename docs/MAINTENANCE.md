@@ -34,6 +34,5 @@ checked continuously, not only at release time:
 - Screenshots in `docs/screenshots/` are regenerated from the real app with
   `npm run shots` whenever the interface changes.
 - No feature ships without tests for its core logic.
-- The bundled engine (Phonect engine + adb) is fetched at build time and its version
-  is recorded in `engine/ENGINE.txt` inside each package; see
-  [NOTICE.md](../NOTICE.md).
+- Mirroring uses Phonect's own proprietary engine (`engine-src/`); the
+  server jar is built in CI. adb is the user's system install.

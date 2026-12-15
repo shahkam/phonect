@@ -1,7 +1,7 @@
 # Installing Phonect
 
 Phonect runs on **Windows 10/11 (64-bit)**, **macOS** (Intel and Apple Silicon)
-and **Linux (64-bit)**. The mirroring engine is bundled with every download —
+and **Linux (64-bit)**. Mirroring uses Phonect's own proprietary engine —
 you do not need to install anything else.
 
 Download the latest build from the
@@ -67,7 +67,6 @@ certutil -hashfile Phonect-Setup.exe SHA256   # Windows
 git clone https://github.com/shahkam/phonect.git
 cd phonect
 npm ci
-npm run engine   # downloads the Phonect engine + adb into ./engine
 npm start
 ```
 

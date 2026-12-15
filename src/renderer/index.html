@@ -10,6 +10,10 @@
 <body>
 <div id="chrome" class="chrome hidden" aria-hidden="true"></div>
 
+<div id="topProgress" class="top-progress hidden" role="progressbar" aria-label="Download progress">
+  <div id="topProgressFill" class="top-progress-fill"></div>
+</div>
+
 <header class="topbar">
   <div class="brand">
     <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect x="13" y="4" width="22" height="40" rx="6" fill="none" stroke="currentColor" stroke-width="3.4"/><circle cx="24" cy="24" r="5.2" fill="currentColor"/><path d="M24 10v5M24 33v5" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>
@@ -215,10 +219,33 @@
       </dl>
       <button id="releasesBtn" class="secondary wide" type="button">Downloads &amp; releases</button>
       <button id="issuesBtn" class="secondary wide" type="button">Report an issue</button>
-      <p class="hint">Mirroring is powered by the Phonect engine, built on open-source components (Apache-2.0). See NOTICE.md in the repository.</p>
+      <p class="hint">Mirroring is powered by Phonect's own proprietary engine. Phonect uses your system adb (Android SDK Platform-Tools) to talk to the phone.</p>
     </section>
   </aside>
 </main>
+
+<div id="progressOverlay" class="progress-overlay hidden">
+  <div class="progress-dialog" role="dialog" aria-modal="true" aria-labelledby="progressTitle">
+    <div class="progress-head">
+      <svg class="progress-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div class="progress-head-text">
+        <h2 id="progressTitle">Downloading…</h2>
+        <p id="progressDetail" class="progress-detail"></p>
+      </div>
+      <span id="progressPercent" class="progress-percent">—</span>
+    </div>
+    <div class="progress-track"><div id="progressFill" class="progress-fill indeterminate"></div></div>
+    <div class="progress-meta">
+      <span id="progressBytes">—</span>
+      <span id="progressSpeed">—</span>
+      <span id="progressEta">—</span>
+    </div>
+    <div class="progress-actions">
+      <button id="progressHideBtn" class="ghost" type="button">Hide</button>
+      <button id="progressCancelBtn" class="danger" type="button">Cancel</button>
+    </div>
+  </div>
+</div>
 
 <div id="toast" class="toast hidden" role="status"></div>
 <script src="app.js"></script>

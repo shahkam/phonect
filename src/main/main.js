@@ -10,6 +10,7 @@ const { normalizeOptions } = require('../core/args');
 const { isUpdateAvailable, pickLatest } = require('../core/version');
 const { decideStage, stageSwitches } = require('../core/launch');
 const { dockBounds, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
+const { progressSnapshot } = require('../core/progress');
 
 const REPO = 'shahkam/phonect';
 let win = null;
@@ -136,7 +137,8 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
     query: demo ? { demo, ...(process.env.PHONECT_FRAME ? { frame: process.env.PHONECT_FRAME } : {}),
-      ...(process.env.PHONECT_LIVE ? { live: '1' } : {}) } : {}
+      ...(process.env.PHONECT_LIVE ? { live: '1' } : {}),
+      ...(process.env.PHONECT_PROGRESS_DEMO ? { progress: 'demo' } : {}) } : {}
   });
   win.webContents.on('render-process-gone', (_e, details) =>
     logLine(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`));
@@ -161,8 +163,7 @@ function createWindow() {
 /* ---------- Emulator panel window ----------
    The emulator tools live in their own frameless always-on-top window
    docked beside the mirroring surface — never on the main page. It
-   opens when a session starts (in-app own-engine or bundled external
-   window), follows the main window when it moves/resizes, and closes
+   opens when a session starts, follows the main window when it moves/resizes, and closes
    when the session stops. */
 function panelBounds() {
   const width = panelDrawerOpen ? PANEL_DRAWER_WIDTH : PANEL_WIDTH;
@@ -215,6 +216,40 @@ function closePanel() {
   return { ok: true };
 }
 
+/* ---------- Download / transfer progress ----------
+   One active operation at a time drives the thin top progress bar and
+   the progress dialog in the renderer via 'progress:event'. Cancel
+   kills the underlying child process (engine fetch / adb transfer). */
+let activeProgress = null; // { id, title, startedAt, child, canceled }
+let progressSeq = 0;
+
+function sendProgress(data) {
+  if (win && !win.isDestroyed()) win.webContents.send('progress:event', data);
+}
+function startProgress(title, detail) {
+  const op = { id: ++progressSeq, title, startedAt: Date.now(), child: null, canceled: false };
+  activeProgress = op;
+  sendProgress({ id: op.id, state: 'start', title, detail: detail || '',
+    received: 0, total: null, percent: null, speedBps: null, etaSec: null, cancellable: true });
+  return op;
+}
+function updateProgress(op, patch) {
+  if (!op || activeProgress !== op) return;
+  const snap = progressSnapshot({ received: patch.received || 0, total: patch.total || null,
+    startedAt: op.startedAt });
+  sendProgress({ id: op.id, state: 'progress', title: patch.title || op.title,
+    detail: patch.detail || '', received: snap.received, total: snap.total,
+    percent: patch.percent != null ? patch.percent : snap.percent,
+    speedBps: patch.speedBps != null ? patch.speedBps : snap.speedBps,
+    etaSec: snap.etaSec, cancellable: true });
+}
+function finishProgress(op, state, message) {
+  if (!op || activeProgress !== op) return;
+  activeProgress = null;
+  sendProgress({ id: op.id, state, title: op.title, detail: message || '',
+    percent: state === 'done' ? 100 : null, cancellable: false });
+}
+
 function registerIpc() {
   const send = (data) => {
     if (data && (data.type === 'closed' || data.type === 'error')) closePanel();
@@ -222,40 +257,38 @@ function registerIpc() {
   };
 
   ipcMain.handle('engine:status', () => engine.status());
+  ipcMain.handle('progress:cancel', () => {
+    if (activeProgress && activeProgress.child) {
+      activeProgress.canceled = true;
+      activeProgress.child.kill();
+      return { ok: true };
+    }
+    return { ok: false };
+  });
   ipcMain.handle('devices:list', () => engine.listDevices());
   ipcMain.handle('devices:connect', (_e, host, port) => engine.connectWifi(host, port));
   ipcMain.handle('devices:pair', (_e, host, port, code) => engine.pairWifi(host, port, code));
   ipcMain.handle('devices:disconnect', (_e, serial) => engine.disconnect(serial));
   ipcMain.handle('devices:tcpip', (_e, serial, port) => engine.enableTcpip(serial, port));
-  // Default: in-app mirroring (own engine stream inside the device
-  // frame, emulator panel beside it). Bundled engine's external
-  // window is only the fallback if the in-app engine cannot start.
-  let activeMode = null; // 'own' | 'bundled'
-  ipcMain.handle('session:start', async (_e, serial, options, title) => {
-    if (ownEngineEnabled()) {
-      if (!ownEngine) ownEngine = new OwnEngineSession({ app, adbPath: engine.adb, log: logLine });
-      send({ type: 'status', message: 'Starting in-app mirroring…' });
-      const res = await ownEngine.start(serial, options, send);
-      if (res.ok) { activeMode = 'own'; openPanel(serial); return res; }
-      const message = `In-app mirroring could not start (${res.error}). ` +
-        'Falling back to the bundled engine window — the emulator panel opens beside it.';
-      logLine(message);
-      send({ type: 'fallback', message });
-    }
-    const res = await engine.startSession(serial, options, title, send);
-    if (res && res.ok) { activeMode = 'bundled'; openPanel(serial); }
-    return { ...res, engine: 'bundled', inApp: false };
+  // Mirroring uses Phonect's own proprietary engine only — no
+  // third-party engine, no external-window fallback. On failure the
+  // user gets a clear error and the log keeps the details.
+  ipcMain.handle('session:start', async (_e, serial, options) => {
+    if (!ownEngine) ownEngine = new OwnEngineSession({ app, adbPath: engine.adb, log: logLine });
+    send({ type: 'status', message: 'Starting Phonect engine…' });
+    const res = await ownEngine.start(serial, options, send);
+    if (res.ok) { openPanel(serial); return { ...res, inApp: true }; }
+    const message = `Phonect engine could not start: ${res.error}. ` +
+      'Check the phone connection and USB debugging, then try again. Details are in the session log.';
+    logLine(message);
+    send({ type: 'error', message });
+    return { ok: false, error: message };
   });
   ipcMain.handle('session:stop', async () => {
     closePanel();
-    const mode = activeMode; activeMode = null;
-    if (mode === 'own' && ownEngine) return ownEngine.stop();
-    if (mode === 'bundled') return engine.stopSession();
-    if (ownEngine) await ownEngine.stop().catch(() => {});
-    return engine.stopSession();
+    return ownEngine ? ownEngine.stop() : { ok: true };
   });
-  ipcMain.handle('session:info', () => (activeMode === 'own' && ownEngine
-    ? ownEngine.info() : engine.sessionInfo()));
+  ipcMain.handle('session:info', () => (ownEngine ? ownEngine.info() : { running: false }));
   ipcMain.handle('own:control', (_e, msg) => (ownEngine ? ownEngine.control(msg) : { ok: false, error: 'No Phonect engine session.' }));
   ipcMain.handle('device:key', (_e, serial, name) => engine.key(serial, name));
   ipcMain.handle('device:text', (_e, serial, text) => engine.sendText(serial, text));
@@ -297,9 +330,27 @@ function registerIpc() {
       properties: ['openFile', 'multiSelections']
     });
     if (canceled || !filePaths.length) return { ok: false, canceled: true };
+    const totalBytes = filePaths.reduce((sum, f) => sum + (fs.existsSync(f) ? fs.statSync(f).size : 0), 0);
+    const op = startProgress('Sending files to phone', `${filePaths.length} file(s)`);
     const results = [];
-    for (const file of filePaths) results.push({ file: path.basename(file), ...(await engine.pushFile(serial, file)) });
-    return { ok: results.every((r) => r.ok), results };
+    let doneBytes = 0;
+    for (const file of filePaths) {
+      const size = fs.existsSync(file) ? fs.statSync(file).size : 0;
+      const res = await engine.pushFile(serial, file, {
+        onChild: (child) => { op.child = child; },
+        onProgress: (percent) => updateProgress(op, {
+          detail: path.basename(file),
+          received: doneBytes + (size * percent) / 100, total: totalBytes })
+      });
+      results.push({ file: path.basename(file), ...res });
+      doneBytes += size;
+      updateProgress(op, { detail: path.basename(file), received: doneBytes, total: totalBytes });
+      if (op.canceled) break;
+    }
+    const ok = results.every((r) => r.ok);
+    finishProgress(op, op.canceled ? 'canceled' : ok ? 'done' : 'error',
+      op.canceled ? 'Transfer canceled' : ok ? 'Files sent' : 'Transfer failed');
+    return { ok, canceled: op.canceled, results };
   });
 
   ipcMain.handle('device:install', async (_e, serial) => {
@@ -309,7 +360,18 @@ function registerIpc() {
       filters: [{ name: 'Android package', extensions: ['apk'] }]
     });
     if (canceled || !filePaths.length) return { ok: false, canceled: true };
-    return engine.installApk(serial, filePaths[0]);
+    const file = filePaths[0];
+    const size = fs.existsSync(file) ? fs.statSync(file).size : 0;
+    const op = startProgress('Installing APK', path.basename(file));
+    updateProgress(op, { detail: 'Transferring to phone…', received: 0, total: size || null });
+    const res = await engine.installApk(serial, file, {
+      onChild: (child) => { op.child = child; },
+      onProgress: (percent) => updateProgress(op, {
+        detail: path.basename(file), received: (size * percent) / 100, total: size || null })
+    });
+    finishProgress(op, op.canceled ? 'canceled' : res.ok ? 'done' : 'error',
+      op.canceled ? 'Install canceled' : res.ok ? 'APK installed' : (res.message || 'Install failed'));
+    return { ...res, canceled: op.canceled };
   });
 
   ipcMain.handle('dialog:record', async () => {
@@ -373,13 +435,11 @@ if (!gotLock) {
   });
   app.on('window-all-closed', () => {
     closePanel();
-    if (engine) engine.stopSession();
     if (ownEngine) ownEngine.stop().catch(() => {});
     if (process.platform !== 'darwin') app.quit();
   });
   app.on('before-quit', () => {
     closePanel();
-    if (engine) engine.stopSession();
     if (ownEngine) ownEngine.stop().catch(() => {});
   });
 }
