@@ -14,6 +14,7 @@ permissions:
 concurrency:
   group: release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   build:
@@ -29,11 +30,11 @@ jobs:
             dist: --win --x64
             target_arch: x64
           - label: macOS Apple Silicon
-            os: macos-latest
+            os: macos-14
             dist: --mac --arm64
             target_arch: arm64
           - label: macOS Intel
-            os: macos-latest
+            os: macos-15-intel
             dist: --mac --x64
             target_arch: x64
           - label: Linux x64
@@ -51,9 +52,15 @@ jobs:
       - run: npm test
       - name: Fetch mirroring engine
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PHONECT_TARGET_ARCH: ${{ matrix.target_arch }}
         run: npm run engine
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build Phonect server jar
+        shell: bash
+        run: sh engine-src/build-server.sh && test -f engine-src/dist/phonect-server.jar
       - name: Generate icon
         run: python3 scripts/make-icon.py
       - name: Verify engine bundle
@@ -61,6 +68,14 @@ jobs:
         run: ls -la engine && test -f engine/ENGINE.txt
       - name: Package
         run: npx electron-builder ${{ matrix.dist }} --publish never
+      - name: Keep only this job's architecture
+        shell: bash
+        run: |
+          cd release
+          for f in Phonect-*; do
+            case "$f" in *-${{ matrix.target_arch }}.*|*-${{ matrix.target_arch }}-*) ;; *) rm -f "$f";; esac
+          done
+          ls -la
       - name: Checksums
         shell: bash
         run: |
@@ -102,18 +117,5 @@ jobs:
           body: |
             ## Download Phonect
 
-            | Platform | File |
-            |---|---|
-            | Windows 10/11 (64-bit) | `Phonect-*-Windows-x64-Setup.exe` (installer) or `-Portable.exe` |
-            | macOS Apple Silicon | `Phonect-*-macOS-arm64.dmg` |
-            | macOS Intel | `Phonect-*-macOS-x64.dmg` |
-            | Linux (64-bit) | `Phonect-*-Linux-x64.AppImage` or `.deb` |
-
             The mirroring engine is bundled — nothing else to install.
-            Enable **USB debugging** on the phone, plug it in (or connect over Wi-Fi), and press **Start mirroring**.
-
-            > First launch on Windows/macOS may show an unsigned-app warning:
-            > choose **More info → Run anyway** (Windows) or right-click → **Open** (macOS).
-            > SHA-256 checksums are attached as `SHA256SUMS-*.txt`.
-
-            Developed independently by **Mohammad Reza Hosseini**, full-stack developer.
+            Enable USB debugging on the phone, plug it in (or connect over Wi-Fi), and press Start mirroring.
