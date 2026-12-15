@@ -48,6 +48,7 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - run: node scripts/fetch-adb.mjs --strict
       - run: npm run check
       - run: npm test
       - name: Materialize Phonect server jar
@@ -67,6 +68,12 @@ jobs:
           jar=$(find release -path '*resources/engine/phonect-server.jar' -o -path '*Resources/engine/phonect-server.jar' | head -n 1)
           if [ -z "$jar" ]; then echo "::error::jar missing from packaged app"; exit 1; fi
           echo "packaged jar OK: $jar"
+      - name: Verify packaged adb
+        shell: bash
+        run: |
+          adb="$(find release -path '*resources/platform-tools/adb*' -o -path '*Resources/platform-tools/adb*' | head -n 1)"
+          if [ -z "$adb" ]; then echo "::error::adb missing from packaged app"; exit 1; fi
+          echo "packaged adb OK: $adb"
       - name: Keep only this job's architecture
         shell: bash
         run: |
