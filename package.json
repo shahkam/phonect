@@ -160,7 +160,7 @@
     "prepublishOnly": "npm test && npm run check",
     "shots": "node scripts/make-screenshots.mjs",
     "start": "electron .",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test"
   },
   "version": "1.0.0"
 }
