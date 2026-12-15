@@ -130,6 +130,7 @@ async function ensureServerJar(opts = {}) {
   const { app, userDataDir, log = () => {}, onProgress, signal, fetchImpl, downloadUrl } = opts;
   const existing = findServerJar(opts);
   if (existing) return { ok: true, path: existing, restored: 'existing' };
+  log(`engine server jar not found; searched: ${(opts.candidates || jarCandidates(opts)).join(', ')}`);
 
   const cacheDir = userDataDir
     ? path.join(userDataDir, 'engine')

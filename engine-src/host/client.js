@@ -204,6 +204,7 @@ class OwnEngineClient extends EventEmitter {
     this._lastSocketError = null;
     this._childExitInfo = null;
     this._lastPingPts = null;
+    this.lastServerLogs = [];
   }
 
   get connected() {
@@ -221,6 +222,11 @@ class OwnEngineClient extends EventEmitter {
     } catch {
       // A broken logger must never break the session.
     }
+  }
+
+  _rememberServerLog(line) {
+    this.lastServerLogs.push(line);
+    if (this.lastServerLogs.length > 20) this.lastServerLogs.shift();
   }
 
   _emitError(err) {
@@ -327,9 +333,9 @@ class OwnEngineClient extends EventEmitter {
     this._spawnServer();
     this._checkGeneration(generation);
 
-    const socket = await this._connectWithRetry(generation);
+    const { socket, frames } = await this._connectWithRetry(generation);
     this._checkGeneration(generation);
-    this._attachSocket(socket);
+    this._attachSocket(socket, frames);
   }
 
   async _cleanupSession() {
@@ -403,6 +409,7 @@ class OwnEngineClient extends EventEmitter {
           const line = pending.slice(0, idx).replace(/\r$/, '');
           pending = pending.slice(idx + 1);
           if (line.length > 0) {
+            this._rememberServerLog(line);
             this._log(level, `server: ${line}`);
             this.emit('log', line);
           }
@@ -464,24 +471,65 @@ class OwnEngineClient extends EventEmitter {
 
   // ------------------------------------------------------------ socket
 
+  /**
+   * Connect AND handshake. A bare TCP connect proves nothing here:
+   * `adb forward` accepts the local connection immediately, before
+   * the on-device server (a JVM started via app_process, hundreds
+   * of ms) is listening, then closes it when the device port
+   * refuses. Treating that local accept as an established session
+   * made every start "disconnect" and respawn the server in a
+   * loop. So an attempt only succeeds once a real protocol frame
+   * arrives (the server sends a LOG frame on accept; we also PING
+   * and accept PONG). Attempts that close early are retried
+   * against the SAME server process and forward — no respawn.
+   */
   _connectWithRetry(generation) {
     const deadline = Date.now() + this.connectTimeoutMs;
-    const attempt = () => new Promise((resolve, reject) => {
+    const attempt = (attemptDeadline) => new Promise((resolve, reject) => {
       let settled = false;
+      const parser = new FrameParser();
       const socket = this._createConnection(this.localPort, '127.0.0.1');
+      const timer = setTimeout(() => {
+        fail(new Error('no frame from engine server (handshake timeout)'));
+      }, Math.max(1, attemptDeadline - Date.now()));
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.removeListener('error', fail);
+        socket.removeListener('close', onClose);
+        socket.removeListener('data', onData);
+        socket.removeListener('connect', onConnect);
+      };
       const fail = (err) => {
         if (settled) return;
         settled = true;
+        cleanup();
         try { socket.destroy(); } catch { /* ignore */ }
         reject(err);
       };
-      socket.once('error', fail);
-      socket.once('connect', () => {
-        if (settled) return;
+      const onClose = () => fail(new Error(
+        'connection closed before engine server handshake '
+        + '(adb forward accepted locally but device port not ready yet)',
+      ));
+      const onData = (chunk) => {
+        let frames;
+        try {
+          frames = parser.push(chunk);
+        } catch (err) {
+          fail(err);
+          return;
+        }
+        if (frames.length === 0 || settled) return;
         settled = true;
-        socket.removeListener('error', fail);
-        resolve(socket);
-      });
+        cleanup();
+        resolve({ socket, frames });
+      };
+      const onConnect = () => {
+        try { socket.write(pingPacket(Date.now() * 1000)); } catch { /* close will fire */ }
+      };
+      socket.once('error', fail);
+      socket.once('close', onClose);
+      socket.on('data', onData);
+      socket.once('connect', onConnect);
     });
 
     return (async () => {
@@ -489,30 +537,37 @@ class OwnEngineClient extends EventEmitter {
       for (;;) {
         this._checkGeneration(generation);
         if (this._childExitInfo) {
-          // Fail fast: the server process died, so the port will
-          // never open. Waiting out the full timeout only delays
-          // the error (or the next reconnect attempt).
           throw new Error(
-            `engine server exited before accepting a connection (${this._childExitInfo.description})`,
+            `engine server exited before accepting a connection (${this._childExitInfo.description})`
+            + (this.lastServerLogs.length
+              ? `; last server log: ${this.lastServerLogs[this.lastServerLogs.length - 1]}`
+              : ''),
           );
         }
         try {
-          return await attempt();
+          // Per-attempt cap: a half-open adb forward must not eat
+          // the whole budget; retrying is cheap and the server
+          // keeps starting in the meantime.
+          return await attempt(Math.min(deadline, Date.now() + 2500));
         } catch (err) {
           lastError = err;
+          this._log('debug', `handshake attempt failed: ${err.message}`);
         }
         if (Date.now() >= deadline) break;
         await sleep(Math.min(this.connectRetryDelayMs, Math.max(0, deadline - Date.now())));
       }
       throw new Error(
-        `could not connect to engine server at 127.0.0.1:${this.localPort} `
+        `could not handshake with engine server at 127.0.0.1:${this.localPort} `
         + `within ${this.connectTimeoutMs}ms`
-        + (lastError ? `: ${lastError.message}` : ''),
+        + (lastError ? `: ${lastError.message}` : '')
+        + (this.lastServerLogs.length
+          ? `; last server log: ${this.lastServerLogs[this.lastServerLogs.length - 1]}`
+          : ''),
       );
     })();
   }
 
-  _attachSocket(socket) {
+  _attachSocket(socket, initialFrames = []) {
     this._socket = socket;
     this._parser.reset();
     this._lastSocketError = null;
@@ -545,6 +600,7 @@ class OwnEngineClient extends EventEmitter {
     });
     socket.on('drain', () => this.emit('drain'));
     socket.on('close', () => this._onSocketClose(socket));
+    for (const frame of initialFrames) this._dispatch(frame);
   }
 
   _onSocketClose(socket) {
@@ -586,10 +642,22 @@ class OwnEngineClient extends EventEmitter {
   async _reconnect(generation, attempt) {
     if (generation !== this._generation || this._intentionalClose) return;
     try {
-      // Full session restart minus the jar push: kill any leftover
-      // server, drop the (possibly stale) forward, respawn.
-      await this._killChild();
-      await this._bringUp(generation, { pushJar: false });
+      // The server process survives a host disconnect (it accepts
+      // the next connection), so first reconnect the socket only —
+      // killing/respawning the server on every drop caused the
+      // listen/close loop. Full respawn only if socket reconnect
+      // fails (server actually dead).
+      try {
+        const { socket, frames } = await this._connectWithRetry(generation);
+        this._checkGeneration(generation);
+        this._attachSocket(socket, frames);
+      } catch (socketErr) {
+        if (generation !== this._generation || this._intentionalClose) throw socketErr;
+        this._log('warn', `socket reconnect failed (${socketErr.message}); respawning server`);
+        await this._killChild();
+        this._childExitInfo = null;
+        await this._bringUp(generation, { pushJar: false });
+      }
     } catch (err) {
       if (generation !== this._generation || this._intentionalClose) return;
       await this._cleanupSession().catch(() => {});
@@ -657,9 +725,12 @@ class OwnEngineClient extends EventEmitter {
           flags: frame.flags,
         });
         break;
-      case TYPE.LOG:
-        this.emit('log', frame.payload.toString('utf8').replace(/\r?\n$/, ''));
+      case TYPE.LOG: {
+        const line = frame.payload.toString('utf8').replace(/\r?\n$/, '');
+        this._rememberServerLog(line);
+        this.emit('log', line);
         break;
+      }
       case TYPE.PONG: {
         let rttMs = null;
         if (frame.ptsMicros > 0) {

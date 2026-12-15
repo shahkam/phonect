@@ -59,6 +59,8 @@ final class DisplayProbe {
 
     private static volatile Context systemContext;
     private static volatile boolean contextFailureLogged;
+    private static volatile boolean serviceFailureLogged;
+    private static volatile boolean wmFailureLogged;
 
     private Result lastWmResult;
     private long lastWmProbeMs;
@@ -104,7 +106,10 @@ final class DisplayProbe {
                         density, "DisplayManager metrics");
             }
         } catch (Throwable error) {
-            ServerLog.stdout("display service probe failed: " + ServerLog.describe(error));
+            if (!serviceFailureLogged) {
+                serviceFailureLogged = true;
+                ServerLog.log("display service probe failed: " + ServerLog.describe(error));
+            }
         }
         return null;
     }
@@ -143,7 +148,10 @@ final class DisplayProbe {
             lastWmResult = override != null ? override : physical;
             return lastWmResult;
         } catch (Throwable error) {
-            ServerLog.stdout("wm size probe failed: " + ServerLog.describe(error));
+            if (!wmFailureLogged) {
+                wmFailureLogged = true;
+                ServerLog.log("wm size probe failed: " + ServerLog.describe(error));
+            }
             return null;
         } finally {
             if (process != null) {
@@ -172,7 +180,7 @@ final class DisplayProbe {
                 systemContext = found;
             } else if (!contextFailureLogged) {
                 contextFailureLogged = true;
-                ServerLog.stdout("could not obtain system context; "
+                ServerLog.log("could not obtain system context; "
                         + "display-service routes will be unavailable");
             }
             return found;
@@ -205,7 +213,7 @@ final class DisplayProbe {
             Object context = getSystemContext.invoke(thread);
             return context instanceof Context ? (Context) context : null;
         } catch (Throwable error) {
-            ServerLog.stdout("system context lookup failed: " + ServerLog.describe(error));
+            ServerLog.log("system context lookup failed: " + ServerLog.describe(error));
             return null;
         }
     }

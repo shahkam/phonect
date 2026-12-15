@@ -1,2 +1,4 @@
 build/
-dist/
+dist/*
+!dist/phonect-server.jar.b64
+!dist/.npmignore

@@ -82,8 +82,10 @@ final class Protocol {
         return new Packet(TYPE_LOG, 0, 0, text.getBytes(UTF_8));
     }
 
-    static Packet pong() {
-        return new Packet(TYPE_PONG, 0, 0, new byte[0]);
+    static Packet pong(long ptsMicros) {
+        // Echo the ping timestamp so the host can measure RTT and
+        // tell our PONG apart from any other frame.
+        return new Packet(TYPE_PONG, 0, ptsMicros, new byte[0]);
     }
 
     /** Writes one framed packet. Callers serialise access to the stream. */

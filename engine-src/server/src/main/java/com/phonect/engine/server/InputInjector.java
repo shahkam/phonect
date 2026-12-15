@@ -314,7 +314,7 @@ final class InputInjector {
             Object result = method.invoke(inputManager, event,
                     Integer.valueOf(INJECT_MODE_ASYNC));
             if (result instanceof Boolean && !((Boolean) result).booleanValue()) {
-                ServerLog.stdout("input injection refused for " + event.getClass().getSimpleName());
+                ServerLog.log("input injection refused for " + event.getClass().getSimpleName());
             }
         } catch (Throwable error) {
             // Drop the cached service handle; the next event re-resolves it,
@@ -398,7 +398,7 @@ final class InputInjector {
         } catch (Throwable error) {
             if (!displayIdFailureLogged) {
                 displayIdFailureLogged = true;
-                ServerLog.stdout("setDisplayId unavailable ("
+                ServerLog.log("setDisplayId unavailable ("
                         + ServerLog.describe(error) + "); relying on defaults");
             }
         }

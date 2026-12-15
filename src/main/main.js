@@ -14,7 +14,7 @@ const { decideStage, stageSwitches } = require('../core/launch');
 const { dockBounds, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
 const { progressSnapshot } = require('../core/progress');
 const { ensureServerJar } = require('../core/server-jar');
-const { runSelfUpdate, friendlyUpdateError, UPDATE_COMMAND } = require('../core/self-update');
+const { runSelfUpdate, friendlyUpdateError } = require('../core/self-update');
 
 const REPO = 'shahkam/phonect';
 let win = null;
@@ -448,8 +448,7 @@ function registerIpc() {
     return {
       ok: true, current: app.getVersion(), latest,
       updateAvailable: isUpdateAvailable(app.getVersion(), latest),
-      url: 'https://www.npmjs.com/package/phonect',
-      installCommand: 'npm install -g --allow-scripts=phonect,electron phonect'
+      url: 'https://www.npmjs.com/package/phonect'
     };
   });
 
@@ -467,7 +466,7 @@ function registerIpc() {
         url: `https://github.com/${REPO}/releases` };
     }
     const version = /^\d+\.\d+\.\d+$/.test(String(targetVersion || '')) ? String(targetVersion) : null;
-    logLine(`self-update started: ${UPDATE_COMMAND}`);
+    logLine('self-update started');
     const op = startProgress(version ? `Updating to Phonect ${version}` : 'Updating Phonect',
       'Contacting npm registry…', 'update-install');
     const result = await runSelfUpdate({

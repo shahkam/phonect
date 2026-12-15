@@ -45,6 +45,7 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
     private volatile String pendingRestartReason;
     private volatile long lastPipelineAttemptMs;
     private volatile long lastDropLogMs;
+    private volatile int pipelineAttempts;
     private Thread writerThread;
     private Thread supervisorThread;
 
@@ -98,6 +99,17 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
             if (running.get()) {
                 ServerLog.log("session I/O error: " + ServerLog.describe(e));
             }
+        } catch (Throwable error) {
+            // Never close silently: the host must see WHY (capture /
+            // encoder / reflection failure), not just a dropped
+            // socket. Give the writer a moment to flush the LOG
+            // frame before shutdown closes the socket.
+            ServerLog.log("session failed: " + ServerLog.describe(error));
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
         } finally {
             shutdown();
         }
@@ -149,7 +161,7 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
                 }
                 break;
             case Protocol.TYPE_PING:
-                outbound.offer(Protocol.pong());
+                outbound.offer(Protocol.pong(packet.ptsMicros));
                 break;
             default:
                 ServerLog.log("ignoring unknown host message type " + packet.type);
@@ -213,8 +225,9 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
             return true;
         } catch (Throwable error) {
             pipeline = null;
-            ServerLog.log("pipeline start failed: " + ServerLog.describe(error)
-                    + " (will retry)");
+            pipelineAttempts++;
+            ServerLog.log("pipeline start failed (attempt " + pipelineAttempts
+                    + "): " + ServerLog.describe(error) + " (will retry)");
             return false;
         }
     }
@@ -254,7 +267,7 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
             try {
                 superviseOnce();
             } catch (Throwable error) {
-                ServerLog.stdout("supervisor tick failed: " + ServerLog.describe(error));
+                ServerLog.log("supervisor tick failed: " + ServerLog.describe(error));
             }
         }
     }

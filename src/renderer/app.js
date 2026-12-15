@@ -31,7 +31,10 @@ function log(line) {
 }
 
 /* ---------- Download progress: top bar + dialog ---------- */
-const progressUi = { activeId: null, dialogHidden: false };
+const progressUi = {
+  activeId: null, dialogHidden: false, dialogOpenFor: null,
+  openTimer: null, finishTimer: null, bannerClosedFor: null
+};
 function fmtBytes(n) {
   if (n == null || !Number.isFinite(n)) return '—';
   if (n < 1024) return `${Math.round(n)} B`;
@@ -45,40 +48,77 @@ function fmtEta(sec) {
   if (sec < 60) return `${Math.max(1, Math.round(sec))}s left`;
   return `${Math.floor(sec / 60)}m ${String(Math.round(sec % 60)).padStart(2, '0')}s left`;
 }
+// Never show a shell/npm command in the update UI.
+function cleanDetail(text) {
+  return String(text || '').replace(/npm\s+install[^\n]*/gi, '').trim();
+}
 function renderProgress(ev) {
   const bar = $('topProgress'); const fill = $('topProgressFill');
   const overlay = $('progressOverlay');
   if (ev.state === 'done' || ev.state === 'error' || ev.state === 'canceled') {
+    if (ev.id !== progressUi.activeId) return; // stale finish for an old op
+    clearTimeout(progressUi.openTimer); progressUi.openTimer = null;
     if (ev.state === 'done') {
       fill.classList.remove('indeterminate'); fill.style.width = '100%';
       $('progressFill').classList.remove('indeterminate');
       $('progressFill').style.width = '100%';
       $('progressPercent').textContent = '100%';
+      if (ev.kind === 'update' || ev.kind === 'update-install') {
+        $('updateBannerFill').classList.remove('indeterminate');
+        $('updateBannerFill').style.width = '100%';
+      }
     }
-    if (ev.detail) log(ev.detail);
-    setTimeout(() => {
+    if (ev.detail) log(cleanDetail(ev.detail));
+    const finishedId = ev.id;
+    clearTimeout(progressUi.finishTimer);
+    progressUi.finishTimer = setTimeout(() => {
+      // A newer operation may have started meanwhile; its dialog /
+      // bar must not be hidden by this op's finish timer (that was
+      // the appear/disappear flicker).
+      if (progressUi.activeId !== finishedId) return;
       bar.classList.add('hidden'); overlay.classList.add('hidden');
-      if ((ev.kind === 'update' || ev.kind === 'update-install') && ev.state === 'done') $('updateBannerFill').classList.remove('indeterminate'), $('updateBannerFill').style.width = '100%';
-      progressUi.activeId = null; progressUi.dialogHidden = false;
+      progressUi.activeId = null; progressUi.dialogOpenFor = null;
+      progressUi.dialogHidden = false;
     }, ev.state === 'done' ? 650 : 250);
     return;
   }
-  progressUi.activeId = ev.id;
-  bar.classList.remove('hidden');
+  const isNewOp = ev.id !== progressUi.activeId;
+  if (isNewOp) {
+    // New operation: cancel pending hide, reset per-op UI state,
+    // and open the dialog ONCE — after a short delay so quick ops
+    // (device scan, update check) never flash it. It then stays
+    // open, updating in place, until Hide or completion.
+    clearTimeout(progressUi.finishTimer); progressUi.finishTimer = null;
+    clearTimeout(progressUi.openTimer);
+    progressUi.activeId = ev.id;
+    progressUi.dialogHidden = false;
+    progressUi.dialogOpenFor = null;
+    if (ev.kind !== 'update') {
+      const opId = ev.id;
+      progressUi.openTimer = setTimeout(() => {
+        if (progressUi.activeId === opId && !progressUi.dialogHidden) {
+          overlay.classList.remove('hidden');
+          progressUi.dialogOpenFor = opId;
+        }
+      }, 500);
+    }
+  }
+  if (bar.classList.contains('hidden')) bar.classList.remove('hidden');
   if (ev.kind === 'update' || ev.kind === 'update-install') {
     const banner = $('updateBanner');
-    banner.classList.remove('hidden');
-    $('updateBannerTitle').textContent = ev.title || 'Checking for updates';
-    $('updateBannerDetail').textContent = ev.detail || '';
+    // Respect the user's ✕ for this operation: progress events
+    // must not keep resurrecting a closed banner.
+    if (progressUi.bannerClosedFor !== ev.id && banner.classList.contains('hidden')) {
+      banner.classList.remove('hidden');
+    }
+    $('updateBannerTitle').textContent = cleanDetail(ev.title) || 'Checking for updates';
+    $('updateBannerDetail').textContent = cleanDetail(ev.detail);
     const bf = $('updateBannerFill');
     bf.classList.toggle('indeterminate', ev.percent == null);
     bf.style.width = ev.percent == null ? '' : `${ev.percent}%`;
-    // Installing also shows the progress dialog (Hide keeps the
-    // header banner + top bar; the banner ✕ closes the banner only).
-    if (ev.kind === 'update-install' && !progressUi.dialogHidden) overlay.classList.remove('hidden');
-  } else if (!progressUi.dialogHidden) overlay.classList.remove('hidden');
-  $('progressTitle').textContent = ev.title || 'Working…';
-  $('progressDetail').textContent = ev.detail || '';
+  }
+  $('progressTitle').textContent = cleanDetail(ev.title) || 'Working…';
+  $('progressDetail').textContent = cleanDetail(ev.detail);
   const indeterminate = ev.percent == null;
   for (const el of [fill, $('progressFill')]) {
     el.classList.toggle('indeterminate', indeterminate);
@@ -94,7 +134,11 @@ function renderProgress(ev) {
 }
 
 let toastId = null;
+let lastToast = { message: '', at: 0 };
 function toast(message, isError = false) {
+  const now = Date.now();
+  if (message === lastToast.message && now - lastToast.at < 5000) return;
+  lastToast = { message, at: now };
   const el = $('toast');
   el.textContent = message;
   el.classList.toggle('error', isError);
@@ -440,6 +484,8 @@ function bind() {
   $('releasesBtn').addEventListener('click', () => api.openExternal('https://github.com/shahkam/phonect/releases'));
   $('issuesBtn').addEventListener('click', () => api.openExternal('https://github.com/shahkam/phonect/issues'));
   async function runInAppUpdate(latest) {
+    progressUi.bannerClosedFor = null;
+    $('updateBanner').classList.remove('hidden');
     const act = $('updateBannerAction');
     act.disabled = true;
     act.textContent = 'Updating…';
@@ -475,8 +521,9 @@ function bind() {
       act.onclick = () => runInAppUpdate(latest);
     }
   }
-  $('updateBannerClose').addEventListener('click', () => $('updateBanner').classList.add('hidden'));
+  $('updateBannerClose').addEventListener('click', () => { progressUi.bannerClosedFor = progressUi.activeId; $('updateBanner').classList.add('hidden'); });
   $('updateBtn').addEventListener('click', async () => {
+    progressUi.bannerClosedFor = null;
     const banner = $('updateBanner');
     banner.classList.remove('hidden');
     $('updateBannerTitle').textContent = 'Checking for updates';
@@ -517,7 +564,7 @@ function bind() {
     $('updateBannerAction').disabled = true;
     $('updateBannerAction').classList.remove('hidden');
     renderProgress({ id: 3, kind: 'update-install', closable: true, state: 'progress',
-      title: 'Updating to Phonect 1.2.3', detail: 'http fetch GET 200 https://registry.npmjs.org/phonect/-/phonect-1.2.3.tgz',
+      title: 'Updating to Phonect 1.2.4', detail: 'Downloading the new version…',
       percent: 45, cancellable: true });
   }
   if (params.get('progress') === 'demo') {

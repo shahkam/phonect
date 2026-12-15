@@ -230,7 +230,7 @@ final class EncoderPipeline {
             params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
             codec.setParameters(params);
         } catch (Throwable error) {
-            ServerLog.stdout("sync frame request failed: " + ServerLog.describe(error));
+            ServerLog.log("sync frame request failed: " + ServerLog.describe(error));
         }
     }
 
@@ -315,7 +315,7 @@ final class EncoderPipeline {
             codecConfig = config;
             listener.onVideo(config, Protocol.FLAG_CODEC_CONFIG, 0L);
         } catch (Throwable error) {
-            ServerLog.stdout("reading codec-specific data failed: "
+            ServerLog.log("reading codec-specific data failed: "
                     + ServerLog.describe(error));
         }
     }

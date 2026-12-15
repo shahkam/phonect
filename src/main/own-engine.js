@@ -107,7 +107,11 @@ class OwnEngineSession {
         helloSeen,
         new Promise((resolve) => setTimeout(() => resolve(null), 12000))
       ]);
-      if (!hello) throw new Error('no video stream from the phone within 12s');
+      if (!hello) {
+        const tail = (client.lastServerLogs || []).slice(-3).join(' | ');
+        throw new Error('no video stream from the phone within 12s'
+          + (tail ? `; server said: ${tail}` : '; server sent no log lines'));
+      }
       this.live = true;
       return { ok: true, engine: 'phonect-own', inApp: true };
     } catch (err) {

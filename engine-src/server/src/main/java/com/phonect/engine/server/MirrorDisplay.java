@@ -114,7 +114,7 @@ abstract class MirrorDisplay {
                 try {
                     return create.invoke(null, "phonect", Boolean.TRUE);
                 } catch (Throwable secureFailure) {
-                    ServerLog.stdout("secure SurfaceControl display refused ("
+                    ServerLog.log("secure SurfaceControl display refused ("
                             + ServerLog.describe(secureFailure) + "), retrying non-secure");
                     return create.invoke(null, "phonect", Boolean.FALSE);
                 }
@@ -144,7 +144,7 @@ abstract class MirrorDisplay {
                 }
                 return;
             } catch (Throwable transactionFailure) {
-                ServerLog.stdout("SurfaceControl transaction shape failed ("
+                ServerLog.log("SurfaceControl transaction shape failed ("
                         + ServerLog.describe(transactionFailure)
                         + "), trying static transaction calls");
             }
@@ -220,7 +220,7 @@ abstract class MirrorDisplay {
                     destroy.invoke(null, token);
                 }
             } catch (Throwable error) {
-                ServerLog.stdout("destroyDisplay failed: " + ServerLog.describe(error));
+                ServerLog.log("destroyDisplay failed: " + ServerLog.describe(error));
             }
         }
 
@@ -282,7 +282,7 @@ abstract class MirrorDisplay {
                             "createVirtualDisplay returned null for flags " + flags);
                 } catch (Throwable error) {
                     lastFailure = error;
-                    ServerLog.stdout("createVirtualDisplay flags=" + flags
+                    ServerLog.log("createVirtualDisplay flags=" + flags
                             + " failed: " + ServerLog.describe(error));
                 }
             }
@@ -297,7 +297,7 @@ abstract class MirrorDisplay {
             try {
                 virtualDisplay.release();
             } catch (Throwable error) {
-                ServerLog.stdout("virtual display release failed: "
+                ServerLog.log("virtual display release failed: "
                         + ServerLog.describe(error));
             }
         }

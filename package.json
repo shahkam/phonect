@@ -8,7 +8,7 @@
   },
   "build": {
     "appId": "com.phonect.app",
-    "copyright": "Copyright © 2026 Mohammad Reza Hosseini",
+    "copyright": "Copyright \u00a9 2026 Mohammad Reza Hosseini",
     "deb": {
       "afterInstall": "build-resources/after-install.sh",
       "afterRemove": "build-resources/after-remove.sh"
@@ -20,6 +20,10 @@
       {
         "from": "engine-src/dist/phonect-server.jar",
         "to": "engine/phonect-server.jar"
+      },
+      {
+        "from": "engine-src/dist/phonect-server.jar.b64",
+        "to": "engine/phonect-server.jar.b64"
       }
     ],
     "files": [
@@ -160,5 +164,5 @@
     "test": "node --test",
     "engine:embed": "node scripts/embed-server-jar.mjs"
   },
-  "version": "1.2.3"
+  "version": "1.2.4"
 }

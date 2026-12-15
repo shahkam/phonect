@@ -95,7 +95,8 @@ function makeHarness(overrides = {}) {
     spawnCalls: [],
     sockets: [],
     children: [],
-    connectMode: 'ok', // 'ok' | 'fail'
+    connectMode: 'ok', // 'ok' | 'fail' | 'adb-race' (accept then close, N times)
+    adbRaceCloses: 0,
     execFailure: null, // (args) => Error | null
     childExitsImmediately: false,
   };
@@ -127,8 +128,24 @@ function makeHarness(overrides = {}) {
       harness.sockets.push(socket);
       queueMicrotask(() => {
         if (socket.destroyed) return;
-        if (harness.connectMode === 'ok') socket.emit('connect');
-        else socket.emit('error', new Error('connect ECONNREFUSED'));
+        if (harness.connectMode === 'fail') {
+          socket.emit('error', new Error('connect ECONNREFUSED'));
+          return;
+        }
+        socket.emit('connect');
+        if (harness.adbRaceCloses > 0) {
+          // adb forward accepted locally, device port not ready:
+          // connection closes with no frame ever arriving.
+          harness.adbRaceCloses -= 1;
+          queueMicrotask(() => socket.drop());
+          return;
+        }
+        // Real server sends a LOG frame immediately on accept.
+        queueMicrotask(() => {
+          if (!socket.destroyed) {
+            socket.feed(encodePacket(TYPE.LOG, 0, 0, 'host connected'));
+          }
+        });
       });
       return socket;
     },
@@ -238,14 +255,14 @@ test('start: stale-forward cleanup, push, forward, spawn, connect; events; stop'
   const sent = new FrameParser().push(Buffer.concat(socket.writes));
   assert.deepEqual(
     sent.map((f) => f.type),
-    [TYPE.TOUCH, TYPE.KEY, TYPE.TEXT, TYPE.SCROLL, TYPE.PING],
+    [TYPE.PING, TYPE.TOUCH, TYPE.KEY, TYPE.TEXT, TYPE.SCROLL, TYPE.PING], // first PING = handshake
   );
 
   // PONG echoing the ping timestamp yields an RTT.
   const pongPromise = onceEvent(client, 'pong');
-  socket.feed(encodePacket(TYPE.PONG, 0, sent[4].ptsMicros));
+  socket.feed(encodePacket(TYPE.PONG, 0, sent[5].ptsMicros));
   const pong = await pongPromise;
-  assert.equal(pong.ptsMicros, sent[4].ptsMicros);
+  assert.equal(pong.ptsMicros, sent[5].ptsMicros);
   assert.ok(pong.rttMs >= 0 && pong.rttMs < 1000);
 
   // Clean shutdown: socket destroyed, child terminated, forward
@@ -293,7 +310,7 @@ test('unexpected drop reconnects with backoff, without re-pushing the jar', asyn
     1,
     'jar pushed only on the initial start',
   );
-  assert.equal(h.spawnCalls.length, 2, 'server respawned for the new session');
+  assert.equal(h.spawnCalls.length, 1, 'socket-only reconnect, server not respawned');
   await client.stop();
 });
 
@@ -355,6 +372,7 @@ test('backpressure drops stale moves/scrolls but never discrete input', async ()
   const { client } = h;
   await client.start();
   const socket = h.sockets[0];
+  socket.writes.length = 0; // drop handshake PING
   socket.writableLength = 10 * 1024 * 1024; // way over the high-water mark
 
   assert.equal(client.sendTouch({ action: 2, x: 1, y: 1 }), false, 'move dropped');
@@ -388,4 +406,27 @@ test('server exiting during startup fails fast instead of timing out', async () 
   assert.ok(Date.now() - started < 2000, 'failed fast');
   // Forward cleaned up after the failed start.
   assert.equal(h.execArgs().at(-1), '-s emulator-5554 forward --remove tcp:27183');
+});
+
+test('adb-forward race: early closes retry handshake without respawning server', async () => {
+  const h = makeHarness({ connectTimeoutMs: 3000 });
+  h.adbRaceCloses = 3; // first 3 attempts accepted-then-closed by adb
+  const disconnects = [];
+  h.client.on('disconnect', (d) => disconnects.push(d));
+  await h.client.start();
+  assert.equal(h.client.connected, true);
+  assert.equal(h.spawnCalls.length, 1, 'server spawned once despite race closes');
+  assert.equal(h.sockets.length, 4, 'handshake retried on fresh sockets');
+  assert.equal(disconnects.length, 0, 'race closes are not session disconnects');
+  // PING was written on the successful socket.
+  const sent = new FrameParser().push(Buffer.concat(h.sockets[3].writes));
+  assert.deepEqual(sent.map((f) => f.type), [TYPE.PING]);
+  await h.client.stop();
+});
+
+test('handshake never speaks: start fails with server log tail, no respawn loop', async () => {
+  const h = makeHarness({ connectTimeoutMs: 120 });
+  h.adbRaceCloses = 100;
+  await assert.rejects(h.client.start(), /could not handshake/);
+  assert.equal(h.spawnCalls.length, 1);
 });
