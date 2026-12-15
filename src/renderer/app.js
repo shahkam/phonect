@@ -241,6 +241,8 @@ function renderPresets() {
 /* ---------- session ---------- */
 function setRunning(running) {
   state.running = running;
+  document.body.classList.toggle('live', running);
+  if (!running) ownEngineStop();
   $('startBtn').classList.toggle('hidden', running);
   $('stopBtn').classList.toggle('hidden', !running);
   $('sessionTimer').classList.toggle('hidden', !running);
@@ -262,10 +264,17 @@ async function startSession() {
   if (!device) return;
   const settings = collectSettings();
   if (settings.record && !settings.recordPath) { toast('Choose a recording file first', true); return; }
-  if (demo) { setRunning(true); log('Demo session started'); return; }
+  if (demo) { setRunning(true); demoLiveCanvas(); log('Demo session started — in-app mirroring'); return; }
   const title = `Phonect — ${device.model || device.serial}`;
+  log('Starting in-app mirroring inside the device frame…');
   const res = await api.startSession(device.serial, settings, title);
-  if (res.ok) { setRunning(true); log(`Mirroring ${device.model || device.serial}…`); }
+  if (res.ok) {
+    setRunning(true);
+    log(res.inApp
+      ? `Mirroring ${device.model || device.serial} in-app — use the panel beside the phone.`
+      : `Mirroring ${device.model || device.serial} in the bundled engine window (fallback).`);
+    if (!res.inApp) toast('In-app mirroring unavailable — using bundled engine window', true);
+  }
   else { toast(res.error || 'Could not start', true); log(res.error || 'Start failed'); }
 }
 
@@ -565,6 +574,8 @@ function bind() {
   if (api.onSessionEvent) {
     api.onSessionEvent((event) => {
       if (event.type === 'log') log(event.line);
+      if (event.type === 'status') { log(event.message); $('phoneStatus').textContent = event.message; }
+      if (event.type === 'fallback') { toast(event.message, true); log(event.message); $('stageText').textContent = event.message; }
       if (event.type === 'error') { toast(event.message, true); log(event.message); setRunning(false); }
       if (event.type === 'closed') { log(`Session closed (code ${event.code})`); setRunning(false); ownEngineStop(); }
       if (event.type === 'own-hello') ownEngineHello(event);
@@ -617,6 +628,7 @@ async function init() {
     $('aboutEngine').textContent = 'Phonect engine · adb';
     applySettings();
     await refreshDevices();
+    if (params.get('live')) { setRunning(true); demoLiveCanvas(); log('Demo live session — in-app mirroring'); }
     log('Phonect ready. 2 devices found.');
     log('Tip: pick a preset, then Start mirroring.');
     return;
@@ -642,7 +654,7 @@ async function init() {
   setInterval(() => { if (!state.running) refreshDevices(true); }, 6000);
 }
 
-/* ---------- Phonect own engine (PHONECT_OWN_ENGINE=1): WebCodecs canvas ---------- */
+/* ---------- Phonect own engine (default in-app): WebCodecs canvas ---------- */
 const own = { canvas: null, ctx: null, decoder: null, configured: false, width: 0, height: 0 };
 
 function ownEngineCanvas() {
@@ -713,6 +725,33 @@ function ownEngineFrame(event) {
     timestamp: Number(event.ptsMicros) || performance.now() * 1000,
     data: event.data
   }));
+}
+
+// Demo only: paint a fake phone screen into the same canvas the real
+// stream uses, so screenshots show the true in-app layout.
+function demoLiveCanvas() {
+  const canvas = ownEngineCanvas();
+  canvas.width = 540; canvas.height = 1170;
+  const c = own.ctx;
+  const g = c.createLinearGradient(0, 0, 540, 1170);
+  g.addColorStop(0, '#1d4a3a'); g.addColorStop(.55, '#0e2a22'); g.addColorStop(1, '#243312');
+  c.fillStyle = g; c.fillRect(0, 0, 540, 1170);
+  c.fillStyle = '#eef3ec'; c.font = '800 92px system-ui'; c.textAlign = 'center';
+  c.fillText($('phoneClock').textContent, 270, 240);
+  c.font = '600 34px system-ui'; c.fillStyle = '#57d9c5';
+  c.fillText($('phoneDate').textContent, 270, 300);
+  const colors = ['#c8f169', '#57d9c5', '#ffb86b', '#ff7a6b', '#8ec5ff', '#d3a6ff', '#f2f2f2', '#ffd166'];
+  for (let i = 0; i < 16; i++) {
+    const x = 52 + (i % 4) * 118; const y = 430 + Math.floor(i / 4) * 138;
+    c.fillStyle = colors[i % colors.length];
+    c.beginPath(); c.roundRect(x, y, 84, 84, 22); c.fill();
+  }
+  c.fillStyle = 'rgba(0,0,0,.45)';
+  c.beginPath(); c.roundRect(36, 1030, 468, 104, 34); c.fill();
+  for (let i = 0; i < 4; i++) {
+    c.fillStyle = colors[(i + 2) % colors.length];
+    c.beginPath(); c.roundRect(66 + i * 118, 1042, 80, 80, 22); c.fill();
+  }
 }
 
 function ownEngineStop() {

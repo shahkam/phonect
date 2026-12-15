@@ -435,3 +435,41 @@ input[type="range"] { width: 100%; margin-top: 10px; accent-color: var(--accent)
 }
 .emu-bar { max-height: 396px; }
 .emu-btn { width: 36px; height: 36px; }
+
+/* ---------- In-app mirroring is the primary surface ---------- */
+/* Bigger phone at the default 1440px window; emulator panel always
+   sits beside the frame (never hidden, only shrinks with the phone). */
+.phone { --fw: 208px; --fh: 426px; }
+.phone[data-frame="slab"] { --fw: 204px; --fh: 430px; }
+.phone[data-frame="island"] { --fw: 206px; --fh: 424px; }
+.phone[data-frame="fold"] { --fw: 280px; --fh: 396px; }
+.phone[data-frame="tablet"] { --fw: 288px; --fh: 412px; }
+.phone[data-frame="frameless"] { --fw: 210px; --fh: 428px; }
+.emu-bar { max-height: 440px; flex: none; }
+.stage-card { padding: 22px 26px; }
+.log-panel { min-height: 84px; }
+body.live .phone-clock, body.live .phone-date, body.live .phone-apps { display: none; }
+body.live .phone-status { z-index: 6; }
+body.live .stage-copy .feature-strip { display: none; }
+#ownCanvas { cursor: pointer; }
+@media (max-width: 1280px) {
+  .layout { grid-template-columns: 252px minmax(0, 1fr) 300px; }
+  .phone { --fw: 176px; --fh: 362px; }
+  .phone[data-frame="slab"] { --fw: 172px; --fh: 366px; }
+  .phone[data-frame="island"] { --fw: 174px; --fh: 360px; }
+  .phone[data-frame="fold"] { --fw: 238px; --fh: 338px; }
+  .phone[data-frame="tablet"] { --fw: 244px; --fh: 352px; }
+  .phone[data-frame="frameless"] { --fw: 178px; --fh: 364px; }
+  .emu-bar { max-height: 376px; }
+}
+@media (max-width: 1120px) {
+  .layout { grid-template-columns: 232px minmax(0, 1fr) 272px; gap: 12px; padding: 6px 14px 16px; }
+  .phone { --fw: 150px; --fh: 308px; }
+  .phone[data-frame="slab"] { --fw: 148px; --fh: 310px; }
+  .phone[data-frame="island"] { --fw: 150px; --fh: 308px; }
+  .phone[data-frame="fold"] { --fw: 204px; --fh: 288px; }
+  .phone[data-frame="tablet"] { --fw: 210px; --fh: 300px; }
+  .phone[data-frame="frameless"] { --fw: 152px; --fh: 310px; }
+  .emu-bar { max-height: 322px; }
+  .stage-card { gap: 10px; padding: 16px; }
+}

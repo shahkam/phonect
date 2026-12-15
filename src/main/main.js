@@ -90,10 +90,10 @@ function createWindow() {
   const demo = process.env.PHONECT_DEMO || '';
   const shotPath = process.env.PHONECT_SHOT || '';
   win = new BrowserWindow({
-    width: shotPath ? 1280 : 1240,
-    height: shotPath ? 820 : 800,
-    minWidth: 980,
-    minHeight: 640,
+    width: shotPath ? 1440 : 1440,
+    height: shotPath ? 880 : 880,
+    minWidth: 1080,
+    minHeight: 680,
     show: false,
     backgroundColor: '#0c0f0e',
     title: 'Phonect',
@@ -125,7 +125,8 @@ function createWindow() {
   }
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
-    query: demo ? { demo, ...(process.env.PHONECT_FRAME ? { frame: process.env.PHONECT_FRAME } : {}) } : {}
+    query: demo ? { demo, ...(process.env.PHONECT_FRAME ? { frame: process.env.PHONECT_FRAME } : {}),
+      ...(process.env.PHONECT_LIVE ? { live: '1' } : {}) } : {}
   });
   win.webContents.on('render-process-gone', (_e, details) =>
     logLine(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`));
@@ -153,15 +154,34 @@ function registerIpc() {
   ipcMain.handle('devices:pair', (_e, host, port, code) => engine.pairWifi(host, port, code));
   ipcMain.handle('devices:disconnect', (_e, serial) => engine.disconnect(serial));
   ipcMain.handle('devices:tcpip', (_e, serial, port) => engine.enableTcpip(serial, port));
-  ipcMain.handle('session:start', (_e, serial, options, title) => {
+  // Default: in-app mirroring (own engine stream inside the device
+  // frame, emulator panel beside it). Bundled engine's external
+  // window is only the fallback if the in-app engine cannot start.
+  let activeMode = null; // 'own' | 'bundled'
+  ipcMain.handle('session:start', async (_e, serial, options, title) => {
     if (ownEngineEnabled()) {
       if (!ownEngine) ownEngine = new OwnEngineSession({ app, adbPath: engine.adb, log: logLine });
-      return ownEngine.start(serial, options, send);
+      send({ type: 'status', message: 'Starting in-app mirroring…' });
+      const res = await ownEngine.start(serial, options, send);
+      if (res.ok) { activeMode = 'own'; return res; }
+      const message = `In-app mirroring could not start (${res.error}). ` +
+        'Falling back to the bundled engine window — the device frame and panel stay here.';
+      logLine(message);
+      send({ type: 'fallback', message });
     }
-    return engine.startSession(serial, options, title, send);
+    const res = await engine.startSession(serial, options, title, send);
+    if (res && res.ok) activeMode = 'bundled';
+    return { ...res, engine: 'bundled', inApp: false };
   });
-  ipcMain.handle('session:stop', () => (ownEngineEnabled() && ownEngine ? ownEngine.stop() : engine.stopSession()));
-  ipcMain.handle('session:info', () => (ownEngineEnabled() && ownEngine ? ownEngine.info() : engine.sessionInfo()));
+  ipcMain.handle('session:stop', async () => {
+    const mode = activeMode; activeMode = null;
+    if (mode === 'own' && ownEngine) return ownEngine.stop();
+    if (mode === 'bundled') return engine.stopSession();
+    if (ownEngine) await ownEngine.stop().catch(() => {});
+    return engine.stopSession();
+  });
+  ipcMain.handle('session:info', () => (activeMode === 'own' && ownEngine
+    ? ownEngine.info() : engine.sessionInfo()));
   ipcMain.handle('own:control', (_e, msg) => (ownEngine ? ownEngine.control(msg) : { ok: false, error: 'No Phonect engine session.' }));
   ipcMain.handle('device:key', (_e, serial, name) => engine.key(serial, name));
   ipcMain.handle('device:text', (_e, serial, text) => engine.sendText(serial, text));
@@ -275,7 +295,11 @@ if (!gotLock) {
   });
   app.on('window-all-closed', () => {
     if (engine) engine.stopSession();
+    if (ownEngine) ownEngine.stop().catch(() => {});
     if (process.platform !== 'darwin') app.quit();
   });
-  app.on('before-quit', () => { if (engine) engine.stopSession(); });
+  app.on('before-quit', () => {
+    if (engine) engine.stopSession();
+    if (ownEngine) ownEngine.stop().catch(() => {});
+  });
 }

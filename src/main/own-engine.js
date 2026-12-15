@@ -1,8 +1,11 @@
 'use strict';
 
-// Phonect's own clean-room mirroring engine (engine-src/), behind the
-// PHONECT_OWN_ENGINE=1 flag. The bundled engine stays the default and
-// fallback until this path is device-tested. See engine-src/README.md.
+// Phonect's own clean-room mirroring engine (engine-src/). This is the
+// DEFAULT mirroring path: the stream renders inside the app's device
+// frame next to the emulator panel. If it fails to start, main.js
+// falls back to the bundled engine's external window and tells the
+// user. Set PHONECT_OWN_ENGINE=0 to skip straight to the bundled
+// engine. See engine-src/README.md.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,7 +14,7 @@ const { extractSpsPps, avcCFromSpsPps, codecStringFromSps, annexBToAvcc } =
   require('../../engine-src/host/annexb');
 
 function ownEngineEnabled(env = process.env) {
-  return env.PHONECT_OWN_ENGINE === '1';
+  return env.PHONECT_OWN_ENGINE !== '0';
 }
 
 function serverJarPath(app) {
@@ -47,7 +50,10 @@ class OwnEngineSession {
       serial,
       serverJarPath: jar,
       maxSize: options && options.maxSize ? Number(options.maxSize) : 1280,
-      bitRate: options && options.bitRate ? Number(options.bitRate) : 8000000,
+      // Settings store bitrate in Mbps (slider 1-32); the engine wants bps.
+      bitRate: options && options.bitRate
+        ? (Number(options.bitRate) < 1000 ? Number(options.bitRate) * 1000000 : Number(options.bitRate))
+        : 8000000,
       fps: options && options.maxFps ? Number(options.maxFps) : 60,
       log: this.log
     });
@@ -55,7 +61,9 @@ class OwnEngineSession {
     this.serial = serial;
     this.startedAt = Date.now();
 
-    client.on('hello', (hello) => onEvent({ type: 'own-hello', ...hello }));
+    let resolveHello;
+    const helloSeen = new Promise((resolve) => { resolveHello = resolve; });
+    client.on('hello', (hello) => { resolveHello(hello); onEvent({ type: 'own-hello', ...hello }); });
     client.on('log', (line) => onEvent({ type: 'log', line: `[phonect-engine] ${line}` }));
     client.on('video', ({ data, keyframe, config, ptsMicros }) => {
       try {
@@ -88,16 +96,28 @@ class OwnEngineSession {
       onEvent({ type: 'log', line: `[phonect-engine] disconnected: ${error}${willReconnect ? ' (reconnecting…)' : ''}` });
     });
     client.on('close', () => {
-      if (this.client === client) { this.client = null; this.serial = null; }
-      onEvent({ type: 'closed', code: 0 });
+      const wasLive = this.live;
+      if (this.client === client) { this.client = null; this.serial = null; this.live = false; }
+      // A failed start also closes; don't tell the UI the session
+      // ended when main.js is about to fall back to the bundled engine.
+      if (wasLive) onEvent({ type: 'closed', code: 0 });
     });
 
     try {
       await client.start();
-      return { ok: true, engine: 'phonect-own' };
+      // TCP up is not enough: only call it started once the server
+      // actually streams (HELLO). Otherwise main.js falls back to
+      // the bundled engine instead of leaving a black frame.
+      const hello = await Promise.race([
+        helloSeen,
+        new Promise((resolve) => setTimeout(() => resolve(null), 12000))
+      ]);
+      if (!hello) throw new Error('no video stream from the phone within 12s');
+      this.live = true;
+      return { ok: true, engine: 'phonect-own', inApp: true };
     } catch (err) {
-      this.client = null;
-      this.serial = null;
+      await client.stop().catch(() => {});
+      if (this.client === client) { this.client = null; this.serial = null; }
       return { ok: false, error: `Phonect engine failed to start: ${err.message}` };
     }
   }
