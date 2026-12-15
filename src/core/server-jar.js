@@ -78,19 +78,31 @@ function decodeB64(text) {
   return isValidJarBuffer(buf) ? buf : null;
 }
 
-// Materialize the jar from the embedded base64 copy. Returns the jar
-// path, or null when no usable embedded copy exists. Used by the npm
-// postinstall and as the first runtime fallback.
-function materializeFromEmbedded({ destDir, b64Paths } = {}) {
-  const dest = path.join(destDir || path.join(packageRoot(), 'engine-src', 'dist'), JAR_NAME);
-  if (isValidJarFile(dest)) return dest;
+function embeddedJarBuffer(b64Paths) {
   for (const b64Path of b64Paths || b64Candidates()) {
     try {
       const buf = decodeB64(fs.readFileSync(b64Path, 'utf8'));
-      if (buf) return writeJarAtomically(dest, buf);
+      if (buf) return buf;
     } catch { /* try next candidate */ }
   }
   return null;
+}
+
+// Materialize the jar from the embedded base64 copy. Returns the jar
+// path, or null when no usable embedded copy exists. Used by the npm
+// postinstall and as the first runtime fallback. An existing jar is
+// only kept when it is byte-identical to the embedded copy: a stale
+// jar left by an older Phonect version (valid zip, old code — e.g.
+// one that does not understand socket=/tunnelForward= args) must be
+// replaced, never reused.
+function materializeFromEmbedded({ destDir, b64Paths } = {}) {
+  const dest = path.join(destDir || path.join(packageRoot(), 'engine-src', 'dist'), JAR_NAME);
+  const buf = embeddedJarBuffer(b64Paths);
+  if (!buf) return isValidJarFile(dest) ? dest : null;
+  try {
+    if (fs.readFileSync(dest).equals(buf)) return dest;
+  } catch { /* missing: write below */ }
+  return writeJarAtomically(dest, buf);
 }
 
 async function downloadJar({ url = DOWNLOAD_URL, fetchImpl, onProgress, signal } = {}) {
@@ -129,7 +141,30 @@ async function downloadJar({ url = DOWNLOAD_URL, fetchImpl, onProgress, signal }
 async function ensureServerJar(opts = {}) {
   const { app, userDataDir, log = () => {}, onProgress, signal, fetchImpl, downloadUrl } = opts;
   const existing = findServerJar(opts);
-  if (existing) return { ok: true, path: existing, restored: 'existing' };
+  if (existing) {
+    // Refresh a stale jar (older Phonect version) from the embedded
+    // copy shipped with this version; identical bytes keep the fast path.
+    const embedded = embeddedJarBuffer(opts.b64Paths);
+    if (embedded) {
+      let current = null;
+      try { current = fs.readFileSync(existing); } catch { /* unreadable */ }
+      if (!current || !current.equals(embedded)) {
+        try {
+          writeJarAtomically(existing, embedded);
+          log(`engine server jar refreshed to bundled version: ${existing}`);
+          return { ok: true, path: existing, restored: 'embedded' };
+        } catch (err) {
+          log(`engine server jar refresh failed (${err.message}); using cache copy`);
+          const cacheDir = userDataDir
+            ? path.join(userDataDir, 'engine')
+            : path.join(packageRoot(), 'engine-src', 'dist');
+          const dest = writeJarAtomically(path.join(cacheDir, JAR_NAME), embedded);
+          return { ok: true, path: dest, restored: 'embedded' };
+        }
+      }
+    }
+    return { ok: true, path: existing, restored: 'existing' };
+  }
   log(`engine server jar not found; searched: ${(opts.candidates || jarCandidates(opts)).join(', ')}`);
 
   const cacheDir = userDataDir

@@ -33,6 +33,26 @@ test('ensureServerJar restores from embedded copy when jar is missing', async ()
   assert.ok(isValidJarFile(res.path));
 });
 
+test('stale jar from older version is refreshed from embedded copy', async () => {
+  const dir = tmpDir();
+  // Valid-looking old jar (PK + classes.dex) with old code that does
+  // not understand socket=/tunnelForward= arguments.
+  const stale = Buffer.concat([
+    Buffer.from('PK\x03\x04'), Buffer.alloc(2000, 7), Buffer.from('classes.dex')
+  ]);
+  const stalePath = path.join(dir, 'phonect-server.jar');
+  fs.writeFileSync(stalePath, stale);
+  const res = await ensureServerJar({
+    userDataDir: dir, env: {}, candidates: [stalePath], b64Paths: [realB64],
+    fetchImpl: async () => { throw new Error('network must not be used'); }
+  });
+  assert.equal(res.ok, true);
+  const expected = Buffer.from(fs.readFileSync(realB64, 'utf8').replace(/\s+/g, ''), 'base64');
+  assert.ok(fs.readFileSync(res.path).equals(expected));
+  // (Dex strings are compressed inside the jar; arg parsing itself
+  // is covered by test/options.test.js.)
+});
+
 test('ensureServerJar downloads with progress when embedded copy is gone', async () => {
   const userDataDir = tmpDir();
   const b64 = fs.readFileSync(realB64);
