@@ -9,6 +9,10 @@
   "build": {
     "appId": "com.phonect.app",
     "copyright": "Copyright © 2026 Mohammad Reza Hosseini",
+    "deb": {
+      "afterInstall": "build-resources/after-install.sh",
+      "afterRemove": "build-resources/after-remove.sh"
+    },
     "directories": {
       "output": "release"
     },
@@ -27,7 +31,8 @@
       "assets/**/*",
       "package.json",
       "LICENSE",
-      "NOTICE.md"
+      "NOTICE.md",
+      "!node_modules/electron/**"
     ],
     "icon": "assets/icon.png",
     "linux": {
@@ -58,20 +63,8 @@
       "hardenedRuntime": false,
       "identity": null,
       "target": [
-        {
-          "arch": [
-            "x64",
-            "arm64"
-          ],
-          "target": "dmg"
-        },
-        {
-          "arch": [
-            "x64",
-            "arm64"
-          ],
-          "target": "zip"
-        }
+        "dmg",
+        "zip"
       ]
     },
     "nsis": {
@@ -105,6 +98,7 @@
   },
   "description": "Mirror and control your Android phone from Windows, macOS and Linux.",
   "devDependencies": {
+    "electron": "33.4.11",
     "electron-builder": "^25.1.8"
   },
   "engines": {
@@ -126,7 +120,7 @@
   "keywords": [
     "android",
     "screen-mirroring",
-    "scrcpy",
+    "phonect",
     "adb",
     "remote-control",
     "windows",
@@ -137,7 +131,7 @@
   "main": "src/main/main.js",
   "name": "phonect",
   "optionalDependencies": {
-    "electron": "^33.2.1"
+    "electron": "33.4.11"
   },
   "publishConfig": {
     "access": "public",

@@ -360,7 +360,7 @@ async function init() {
     $('engineBadge').classList.add('ok');
     $('aboutVersion').textContent = '1.0.0';
     $('aboutPlatform').textContent = demo === 'macos' ? 'macOS' : demo === 'windows' ? 'Windows' : 'Linux';
-    $('aboutEngine').textContent = 'scrcpy · adb';
+    $('aboutEngine').textContent = 'Phonect engine · adb';
     applySettings();
     await refreshDevices();
     log('Phonect ready. 2 devices found.');
@@ -375,16 +375,16 @@ async function init() {
   state.presets = presets;
   $('aboutVersion').textContent = info.version;
   $('aboutPlatform').textContent = `${info.platform} (${info.arch})`;
-  const ready = engine.scrcpy.found && engine.adb.found;
+  const ready = engine.mirror.found && engine.adb.found;
   $('aboutEngine').textContent = ready
-    ? `scrcpy ${engine.scrcpy.version} · adb ${engine.adb.version}` : 'Not found';
+    ? `Phonect engine ${engine.mirror.version} · adb ${engine.adb.version}` : 'Not found';
   const badge = $('engineBadge');
-  badge.textContent = ready ? `Engine ready · scrcpy ${engine.scrcpy.version}` : 'Engine missing — reinstall Phonect';
+  badge.textContent = ready ? `Engine ready · Phonect engine ${engine.mirror.version}` : 'Engine missing — reinstall Phonect';
   badge.classList.add(ready ? 'ok' : 'bad');
   applySettings();
   await refreshDevices(true);
   log(`Phonect ${info.version} ready on ${info.platform}.`);
-  if (!ready) log('Mirroring engine not found. Reinstall Phonect, or install scrcpy + adb and add them to PATH.');
+  if (!ready) log('Mirroring engine not found. Reinstall Phonect, or reinstall Phonect.');
   setInterval(() => { if (!state.running) refreshDevices(true); }, 6000);
 }
 

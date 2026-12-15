@@ -34,7 +34,7 @@ Or run it without installing:
 npx phonect
 ```
 
-The mirroring engine (scrcpy + adb) is downloaded automatically during
+The mirroring engine (Phonect engine + adb) is downloaded automatically during
 install. If that download is interrupted, run `phonect --fetch-engine`
 (or just start Phonect — it fetches the engine on first launch).
 `phonect --help` and `phonect --version` work as expected.
@@ -100,7 +100,7 @@ Full instructions: [Installation guide](docs/INSTALL.md) ·
 
 ```bash
 npm ci            # install dependencies
-npm run engine    # fetch the mirroring engine (scrcpy + adb) into ./engine
+npm run engine    # fetch the mirroring engine (Phonect engine + adb) into ./engine
 npm start         # run the app
 npm test          # unit tests
 npm run check     # static checks
@@ -122,5 +122,5 @@ developer who built this platform independently, end to end.
 
 Phonect is released under the [MIT License](LICENSE).
 Mirroring is powered by the open-source
-[scrcpy](https://github.com/Genymobile/scrcpy) engine and Android Debug Bridge
+open-source mirroring engine and Android Debug Bridge (see NOTICE.md)
 (Apache-2.0) — see [NOTICE.md](NOTICE.md).

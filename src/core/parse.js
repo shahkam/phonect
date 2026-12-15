@@ -61,7 +61,7 @@ function summarizeProps(props) {
   };
 }
 
-/** Extract a version string from `scrcpy --version` / `adb version`. */
+/** Extract a version string from the mirroring engine `--version` / `adb version`. */
 function parseVersion(output) {
   const match = String(output || '').match(/(\d+\.\d+(?:\.\d+)?)/);
   return match ? match[1] : '';

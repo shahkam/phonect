@@ -67,7 +67,7 @@ certutil -hashfile Phonect-Setup.exe SHA256   # Windows
 git clone https://github.com/shahkam/phonect.git
 cd phonect
 npm ci
-npm run engine   # downloads scrcpy + adb into ./engine
+npm run engine   # downloads the Phonect engine + adb into ./engine
 npm start
 ```
 
@@ -83,4 +83,4 @@ Package installers for your platform with `npm run dist`
 | Wi-Fi connect fails | Phone and computer must share the same network. Re-check the IP and port shown under Wireless debugging; pair again if the port changed. |
 | Black screen / no video | Lower the resolution cap or switch the codec to H.264 in the Quality tab. |
 | No audio | Audio needs Android 11+. Make sure **Phone audio** is enabled before starting. |
-| Engine missing | Reinstall Phonect, or install scrcpy + adb and add them to your PATH. |
+| Engine missing | Reinstall Phonect, or reinstall Phonect. |

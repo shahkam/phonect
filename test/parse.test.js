@@ -50,7 +50,7 @@ test('getprop summary', () => {
 });
 
 test('version extraction', () => {
-  assert.equal(parseVersion('scrcpy 3.1 <https://github.com/Genymobile/scrcpy>'), '3.1');
+  assert.equal(parseVersion('phonect-engine 3.1'), '3.1');
   assert.equal(parseVersion('Android Debug Bridge version 1.0.41'), '1.0.41');
   assert.equal(parseVersion('no version here'), '');
 });

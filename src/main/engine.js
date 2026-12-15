@@ -62,18 +62,18 @@ class Engine {
   constructor(app, log) {
     this.app = app;
     this.log = log || (() => {});
-    this.scrcpy = findBinary(app, 'scrcpy');
+    this.mirror = findBinary(app, 'phonect-engine');
     this.adb = findBinary(app, 'adb');
     this.session = null; // { child, serial, startedAt }
   }
 
   async status() {
-    const [scrcpy, adb] = await Promise.all([
-      run(this.scrcpy, ['--version'], { timeout: 8000 }),
+    const [mirror, adb] = await Promise.all([
+      run(this.mirror, ['--version'], { timeout: 8000 }),
       run(this.adb, ['version'], { timeout: 8000 })
     ]);
     return {
-      scrcpy: { found: scrcpy.ok, version: parseVersion(scrcpy.stdout), path: this.scrcpy },
+      mirror: { found: mirror.ok, version: parseVersion(mirror.stdout), path: this.mirror },
       adb: { found: adb.ok, version: parseVersion(adb.stdout), path: this.adb },
       platform: process.platform,
       arch: process.arch
@@ -140,12 +140,12 @@ class Engine {
     } catch (err) {
       return { ok: false, error: err.message };
     }
-    if (this.scrcpy.includes(path.sep) && !fs.existsSync(this.scrcpy)) {
+    if (this.mirror.includes(path.sep) && !fs.existsSync(this.mirror)) {
       return { ok: false, error: 'Mirroring engine not found. Reinstall Phonect.' };
     }
-    this.log(`session start: ${this.scrcpy} ${args.join(' ')}`);
-    const engineDir = path.dirname(path.resolve(this.scrcpy));
-    const child = spawn(this.scrcpy, args, {
+    this.log(`session start: ${this.mirror} ${args.join(' ')}`);
+    const engineDir = path.dirname(path.resolve(this.mirror));
+    const child = spawn(this.mirror, args, {
       windowsHide: true,
       cwd: fs.existsSync(engineDir) ? engineDir : undefined,
       env: { ...process.env, ADB: path.resolve(this.adb) }
@@ -246,7 +246,7 @@ class Engine {
 
 function cleanError(res) {
   const text = `${res.stderr || ''} ${res.error || ''}`.trim();
-  if (/ENOENT/.test(text)) return 'Engine binary not found. Reinstall Phonect or install scrcpy/adb and add them to PATH.';
+  if (/ENOENT/.test(text)) return 'Engine binary not found. Reinstall Phonect or reinstall Phonect.';
   return text.split('\n')[0] || '';
 }
 

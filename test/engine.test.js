@@ -15,6 +15,6 @@ test('typed text escapes spaces, percent and shell metacharacters', () => {
 });
 
 test('missing engine binary gives an actionable message', () => {
-  const msg = cleanError({ stderr: '', error: 'spawn scrcpy ENOENT' });
+  const msg = cleanError({ stderr: '', error: 'spawn phonect-engine ENOENT' });
   assert.match(msg, /not found/i);
 });

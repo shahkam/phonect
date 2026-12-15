@@ -40,7 +40,7 @@ allow re-publishing the same version.
 
 What the npm package contains: the Electron app (`src/`), the
 `phonect` command (`bin/phonect.js`), and a `postinstall` script that
-downloads the mirroring engine (scrcpy + adb, checksum-verified) for the
+downloads the Phonect mirroring engine (checksum-verified) for the
 user's platform. If the download fails, the install still succeeds and
 the engine is fetched on first launch or via `phonect --fetch-engine`.
 Set `PHONECT_SKIP_ENGINE=1` to skip the download during install.
@@ -78,7 +78,7 @@ Note: the release is created/updated for the version in
 
 ```bash
 npm ci
-npm run engine     # fetch scrcpy + adb into ./engine
+npm run engine     # fetch the Phonect engine + adb into ./engine
 npm run icon       # generate assets/icon.png
 npm run dist:linux # or dist:win / dist:mac on that OS
 ```
