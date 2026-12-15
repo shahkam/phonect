@@ -11,7 +11,7 @@ const { DEFAULT_OPTIONS, PRESETS } = require('../core/presets');
 const { normalizeOptions } = require('../core/args');
 const { isUpdateAvailable, pickLatest } = require('../core/version');
 const { decideStage, stageSwitches } = require('../core/launch');
-const { dockBounds, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
+const { dockBounds, panelVisibility, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
 const { progressSnapshot } = require('../core/progress');
 const { ensureServerJar } = require('../core/server-jar');
 const { runSelfUpdate, friendlyUpdateError } = require('../core/self-update');
@@ -23,6 +23,7 @@ let engine = null;
 let ownEngine = null;
 let panelWin = null;
 let panelDrawerOpen = false;
+let panelHideTimer = null;
 let emuWin = null;
 let emuSerial = null;
 let stoppingSession = false;
@@ -183,15 +184,21 @@ function createWindow() {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // Focusing the main window means the emulator is no longer the
+  // active surface, so the panel must not float over it.
+  win.on('focus', syncPanelVisibility);
+  win.on('blur', syncPanelVisibility);
   win.on('closed', () => { closeEmulator(); closePanel(); win = null; });
 }
 
 
 /* ---------- Emulator panel window ----------
-   The emulator tools live in their own frameless always-on-top window
-   docked beside the mirroring surface — never on the main page. It
-   opens when a session starts, follows the main window when it moves/resizes, and closes
-   when the session stops. */
+   The emulator tools live in their own frameless window docked
+   beside the mirroring surface — never on the main page. It opens
+   when a session starts, follows the emulator window when it
+   moves/resizes, closes when the session stops, and is visible /
+   always-on-top only while the emulator (or panel) is focused —
+   see syncPanelVisibility. */
 function panelBounds() {
   const width = panelDrawerOpen ? PANEL_DRAWER_WIDTH : PANEL_WIDTH;
   const anchor = (emuWin && !emuWin.isDestroyed()) ? emuWin : win;
@@ -210,15 +217,60 @@ function positionPanel() {
   panelWin.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
 }
 
+/* The panel floats above other windows ONLY while the emulator (or
+   the panel itself) is active. When the user switches to the main
+   window or another app, or minimizes the emulator, the panel hides
+   instead of staying on top; it re-docks and returns when the
+   emulator is focused/restored. Hiding is debounced briefly because
+   clicking a panel tool blurs the emulator before the panel's own
+   focus event arrives — hiding instantly would eat that click.
+   The panel is always shown with showInactive() so it never steals
+   keyboard focus from the emulator. */
+function currentPanelVisibility() {
+  const emuAlive = Boolean(emuWin && !emuWin.isDestroyed());
+  return panelVisibility({
+    emuFocused: emuAlive && emuWin.isFocused(),
+    panelFocused: Boolean(panelWin && !panelWin.isDestroyed() && panelWin.isFocused()),
+    mainFocused: Boolean(win && !win.isDestroyed() && win.isFocused()),
+    emuMinimized: emuAlive && emuWin.isMinimized(),
+    emuVisible: emuAlive && emuWin.isVisible()
+  });
+}
+
+function syncPanelVisibility() {
+  if (!panelWin || panelWin.isDestroyed()) return;
+  const state = currentPanelVisibility();
+  // Screenshot runs capture the panel offscreen; keep it visible.
+  const visible = state.visible || Boolean(process.env.PHONECT_SHOT);
+  if (visible) {
+    if (panelHideTimer) { clearTimeout(panelHideTimer); panelHideTimer = null; }
+    positionPanel();
+    panelWin.setAlwaysOnTop(true, 'floating');
+    if (!panelWin.isVisible()) panelWin.showInactive();
+    return;
+  }
+  if (panelHideTimer) return;
+  panelHideTimer = setTimeout(() => {
+    panelHideTimer = null;
+    if (!panelWin || panelWin.isDestroyed()) return;
+    // Re-check live focus: focus may have landed on the panel or
+    // back on the emulator during the debounce window.
+    const now = currentPanelVisibility();
+    if (now.visible) { syncPanelVisibility(); return; }
+    panelWin.setAlwaysOnTop(false);
+    if (panelWin.isVisible()) panelWin.hide();
+  }, 120);
+}
+
 function openPanel(serial, demo) {
-  if (panelWin && !panelWin.isDestroyed()) { positionPanel(); panelWin.showInactive(); return { ok: true }; }
+  if (panelWin && !panelWin.isDestroyed()) { positionPanel(); syncPanelVisibility(); return { ok: true }; }
   panelDrawerOpen = false;
   const b = panelBounds();
   panelWin = new BrowserWindow({
     x: b.x, y: b.y, width: b.width, height: b.height,
     frame: false, resizable: false, movable: true, minimizable: false,
     maximizable: false, fullscreenable: false, skipTaskbar: true,
-    alwaysOnTop: true, show: false, transparent: true,
+    alwaysOnTop: false, show: false, transparent: true,
     backgroundColor: '#00000000', title: 'Phonect tools',
     icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
     webPreferences: {
@@ -227,18 +279,23 @@ function openPanel(serial, demo) {
       offscreen: Boolean(process.env.PHONECT_SHOT)
     }
   });
-  panelWin.setAlwaysOnTop(true, 'floating');
   panelWin.loadFile(path.join(__dirname, '..', 'renderer', 'panel.html'), {
     query: { serial: serial || '', ...(demo ? { demo } : {}),
       ...(process.env.PHONECT_PANEL_DRAWER ? { drawer: process.env.PHONECT_PANEL_DRAWER } : {}) }
   });
-  panelWin.once('ready-to-show', () => { positionPanel(); panelWin.showInactive(); });
-  panelWin.on('closed', () => { panelWin = null; panelDrawerOpen = false; });
+  panelWin.once('ready-to-show', () => { positionPanel(); syncPanelVisibility(); });
+  panelWin.on('focus', syncPanelVisibility);
+  panelWin.on('blur', syncPanelVisibility);
+  panelWin.on('closed', () => {
+    if (panelHideTimer) { clearTimeout(panelHideTimer); panelHideTimer = null; }
+    panelWin = null; panelDrawerOpen = false;
+  });
   logLine('emulator panel window opened beside emulator window');
   return { ok: true };
 }
 
 function closePanel() {
+  if (panelHideTimer) { clearTimeout(panelHideTimer); panelHideTimer = null; }
   if (panelWin && !panelWin.isDestroyed()) panelWin.close();
   panelWin = null; panelDrawerOpen = false;
   return { ok: true };
@@ -276,6 +333,14 @@ function openEmulator(serial, settings, demo) {
   emuWin.once('ready-to-show', () => { if (emuWin && !emuWin.isDestroyed()) emuWin.show(); });
   emuWin.on('move', positionPanel);
   emuWin.on('resize', positionPanel);
+  // Panel follows emulator focus: shown/docked while active,
+  // hidden when the emulator loses focus or is minimized.
+  emuWin.on('focus', syncPanelVisibility);
+  emuWin.on('blur', syncPanelVisibility);
+  emuWin.on('minimize', syncPanelVisibility);
+  emuWin.on('restore', syncPanelVisibility);
+  emuWin.on('show', syncPanelVisibility);
+  emuWin.on('hide', syncPanelVisibility);
   emuWin.on('closed', () => {
     emuWin = null; emuSerial = null;
     closePanel();
@@ -719,6 +784,10 @@ if (!gotLock) {
   app.on('second-instance', () => {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
+  // Switching to another app entirely: no Phonect window is focused,
+  // so the panel hides instead of floating over that app.
+  app.on('browser-window-blur', syncPanelVisibility);
+  app.on('browser-window-focus', syncPanelVisibility);
   app.whenReady().then(() => {
     engine = new Engine(app);
     registerIpc();

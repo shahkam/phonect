@@ -23,4 +23,19 @@ function dockBounds(winBounds, workArea, panelWidth = PANEL_WIDTH, panelHeight =
   return { x: Math.round(x), y: Math.round(y), width: panelWidth, height: Math.round(height), side };
 }
 
-module.exports = { dockBounds, PANEL_WIDTH, PANEL_DRAWER_WIDTH, PANEL_GAP };
+/**
+ * The panel belongs to the emulator window: it is visible (and
+ * always-on-top) only while the emulator — or the panel itself, when
+ * the user clicks a tool or types in a drawer — is the active window.
+ * Focusing the main window or another app, or minimizing/hiding the
+ * emulator, hides the panel instead of leaving it floating over
+ * unrelated windows.
+ */
+function panelVisibility(state = {}) {
+  const emulatorUsable = !state.emuMinimized && state.emuVisible !== false;
+  const active = emulatorUsable && !state.mainFocused && state.appFocused !== false &&
+    Boolean(state.emuFocused || state.panelFocused);
+  return { visible: active, alwaysOnTop: active };
+}
+
+module.exports = { dockBounds, panelVisibility, PANEL_WIDTH, PANEL_DRAWER_WIDTH, PANEL_GAP };
