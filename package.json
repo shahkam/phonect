@@ -109,7 +109,7 @@
   "description": "Mirror and control your Android phone from Windows, macOS and Linux.",
   "devDependencies": {
     "electron": "33.4.11",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^26.18.0"
   },
   "engines": {
     "node": ">=18"
