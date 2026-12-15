@@ -89,7 +89,7 @@ jobs:
           done
           if [ "$found" -eq 0 ]; then echo "::error::no release artifacts found for checksums"; exit 1; fi
           ls -la
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: phonect-${{ runner.os }}-${{ matrix.target_arch }}
           path: |
