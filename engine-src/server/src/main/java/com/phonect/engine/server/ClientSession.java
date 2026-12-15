@@ -6,8 +6,9 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.Socket;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import android.net.LocalSocket;
 
 /**
  * One connected host. Owns the socket writer thread, the capture pipeline,
@@ -21,9 +22,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * The supervisor is the only thread that starts or stops pipelines after
  * the initial one, so rotation handling cannot race encoder teardown.</p>
  *
- * <p>When the host disconnects the session cleans up and returns; the
- * caller accepts the next connection, so a host can reconnect without
- * restarting the server process on the phone.</p>
+ * <p>When the host disconnects the session cleans up and returns;
+ * the process then exits. A reconnect is a fresh process with a
+ * fresh abstract socket name, never a second session here.</p>
  */
 final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
         OutboundQueue.DropListener {
@@ -32,7 +33,7 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
     private static final long PIPELINE_RETRY_MS = 2000L;
     private static final long DROP_LOG_INTERVAL_MS = 5000L;
 
-    private final Socket socket;
+    private final LocalSocket socket;
     private final Options options;
     private final DisplayProbe displayProbe = new DisplayProbe();
     private final InputInjector injector = new InputInjector();
@@ -49,7 +50,7 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
     private Thread writerThread;
     private Thread supervisorThread;
 
-    ClientSession(Socket socket, Options options) {
+    ClientSession(LocalSocket socket, Options options) {
         this.socket = socket;
         this.options = options;
     }
@@ -58,14 +59,14 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
         running.set(true);
         ServerLog.setSink(this);
         try {
-            socket.setTcpNoDelay(true);
-            socket.setKeepAlive(true);
             try {
                 socket.setSendBufferSize(256 * 1024);
             } catch (IOException ignored) {
                 // Buffer size is a hint; the default is acceptable.
             }
-            ServerLog.log("host connected from " + socket.getRemoteSocketAddress());
+            // First frame the host sees: proof the real server (not
+            // just an adb tunnel accept) is on the other end.
+            ServerLog.log("host connected via localabstract:" + options.socketName);
 
             writerThread = startDaemon("phonect-writer", new Runnable() {
                 @Override
@@ -365,7 +366,7 @@ final class ClientSession implements EncoderPipeline.Listener, ServerLog.Sink,
         closeSocketQuietly();
         joinQuietly(writerThread);
         joinQuietly(supervisorThread);
-        ServerLog.stdout("session closed; ready for a new host connection");
+        ServerLog.stdout("session closed");
     }
 
     private void closeSocketQuietly() {

@@ -1,12 +1,12 @@
 package com.phonect.engine.server;
 
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.Looper;
 import android.os.Process;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
 
 /**
  * Entry point of the phonect device server.
@@ -16,20 +16,34 @@ import java.net.Socket;
  *
  * <pre>
  * adb push phonect-server.jar /data/local/tmp/
+ * adb reverse localabstract:phonect_0123abcd tcp:27183
  * adb shell CLASSPATH=/data/local/tmp/phonect-server.jar \
  *     app_process / com.phonect.engine.server.Main \
- *     port=27183 maxSize=1280 bitRate=8000000 fps=60
- * adb forward tcp:27183 tcp:27183
+ *     socket=phonect_0123abcd tunnelForward=false \
+ *     maxSize=1280 bitRate=8000000 fps=60
  * </pre>
  *
- * <p>It listens on loopback only; the host reaches it through the adb
- * forward, so the mirroring port is never exposed to the local network.
- * One host is served at a time. When that host disconnects, the server
- * waits for the next connection instead of exiting, which makes host
- * restarts and USB replugs cheap. The process ends when the shell that
- * launched it is killed.</p>
+ * <p>The host connection rides an abstract local socket whose name
+ * is unique per session — never a fixed TCP port. That matters for
+ * two failure modes that used to loop forever: a leftover server
+ * holding the fixed port, and {@code adb forward} accepting the
+ * host connection before this process was listening, then closing
+ * it. In the normal ({@code adb reverse}) setup the host listens
+ * first and this server connects out to it, so neither can happen.
+ * With {@code tunnelForward=true} ({@code adb forward} fallback,
+ * e.g. some Wi-Fi adb setups) this server listens on the abstract
+ * socket and accepts; the host retries its handshake until a real
+ * protocol frame arrives.</p>
+ *
+ * <p>One process serves exactly one host session and then exits.
+ * A reconnect is a fresh process with a fresh socket name, which
+ * keeps stale encoder/display state out of new sessions.</p>
  */
 public final class Main {
+    /** Reverse-mode connect retry budget while the tunnel settles. */
+    private static final long CONNECT_TIMEOUT_MS = 10000L;
+    private static final long CONNECT_RETRY_MS = 100L;
+
     private Main() {
     }
 
@@ -39,57 +53,85 @@ public final class Main {
         raisePriority();
         ServerLog.stdout("phonect server starting (" + options + ")");
 
-        final ServerSocket serverSocket;
+        LocalSocket socket;
         try {
-            serverSocket = new ServerSocket(options.port, 4,
-                    InetAddress.getByName("127.0.0.1"));
-            serverSocket.setReuseAddress(true);
+            socket = options.tunnelForward
+                    ? acceptHost(options)
+                    : connectToHost(options);
         } catch (IOException e) {
-            ServerLog.stdout("cannot listen on 127.0.0.1:" + options.port
-                    + ": " + ServerLog.describe(e));
+            ServerLog.stdout("cannot reach host via localabstract:"
+                    + options.socketName + ": " + ServerLog.describe(e));
             System.exit(1);
             return;
         }
 
-        Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    serverSocket.close();
-                } catch (IOException ignored) {
-                    // Process is going away anyway.
-                }
-            }
-        }, "phonect-shutdown"));
-
-        ServerLog.stdout("listening on 127.0.0.1:" + options.port);
-        while (!serverSocket.isClosed()) {
-            Socket client;
+        try {
+            new ClientSession(socket, options).run();
+        } catch (Throwable error) {
+            ServerLog.stdout("session ended abnormally: "
+                    + ServerLog.describe(error));
+        } finally {
             try {
-                client = serverSocket.accept();
-            } catch (IOException e) {
-                if (serverSocket.isClosed()) {
-                    break;
-                }
-                ServerLog.stdout("accept failed: " + ServerLog.describe(e));
-                sleepQuietly(250L);
-                continue;
-            }
-            try {
-                new ClientSession(client, options).run();
-            } catch (Throwable error) {
-                // A session must never kill the listener: log and accept the
-                // next host.
-                ServerLog.stdout("session ended abnormally: "
-                        + ServerLog.describe(error));
-                try {
-                    client.close();
-                } catch (IOException ignored) {
-                    // Already closed.
-                }
+                socket.close();
+            } catch (IOException ignored) {
+                // Already closed.
             }
         }
         ServerLog.stdout("phonect server stopped");
+        // Encoder/display threads are daemons, but exit explicitly
+        // so no vendor codec thread can keep a zombie server (and
+        // its abstract socket name) alive after the session.
+        System.exit(0);
+    }
+
+    /** adb forward fallback: listen on the abstract socket, accept once. */
+    private static LocalSocket acceptHost(Options options) throws IOException {
+        LocalServerSocket serverSocket = new LocalServerSocket(options.socketName);
+        try {
+            ServerLog.stdout("listening on localabstract:" + options.socketName);
+            LocalSocket socket = serverSocket.accept();
+            ServerLog.stdout("host connected via localabstract:" + options.socketName);
+            return socket;
+        } finally {
+            // One session only: stop accepting immediately so no
+            // second connection can queue behind this one.
+            try {
+                serverSocket.close();
+            } catch (IOException ignored) {
+                // Process serves one session, then exits anyway.
+            }
+        }
+    }
+
+    /**
+     * adb reverse (normal path): the host is already listening on
+     * its side of the tunnel before this process is spawned, so
+     * connecting out succeeds as soon as we ask. The short retry
+     * loop only covers tunnel setup jitter on slow devices.
+     */
+    private static LocalSocket connectToHost(Options options) throws IOException {
+        long deadline = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
+        IOException lastError = null;
+        while (true) {
+            LocalSocket socket = new LocalSocket();
+            try {
+                socket.connect(new LocalSocketAddress(options.socketName));
+                ServerLog.stdout("connected to host via localabstract:"
+                        + options.socketName);
+                return socket;
+            } catch (IOException e) {
+                lastError = e;
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // Never connected.
+                }
+                if (System.currentTimeMillis() >= deadline) {
+                    throw lastError;
+                }
+                sleepQuietly(CONNECT_RETRY_MS);
+            }
+        }
     }
 
     /**

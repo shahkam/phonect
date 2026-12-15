@@ -10,20 +10,34 @@
  *      by a crashed previous run — otherwise `adb forward` fails
  *      with "cannot bind listener" and the session never starts),
  *   2. push the server jar to /data/local/tmp/,
- *   3. set up `adb forward tcp:<local> tcp:<device>`,
+ *   3. open the adb tunnel to a per-session abstract socket on the
+ *      device (`phonect_<random>`, never a fixed device TCP port,
+ *      so a leftover server from a crashed run can never collide
+ *      with a new session),
  *   4. spawn the server via `adb shell ... app_process`,
- *   5. connect to 127.0.0.1:<local> with retries while the server
- *      comes up, then speak the protocol in protocol.js.
+ *   5. speak the protocol in protocol.js.
+ *
+ * Tunnel direction matters. The primary path is `adb reverse`:
+ * this client listens on 127.0.0.1:<local> FIRST and the device
+ * server connects out to it, so there is no window where a
+ * connection can be accepted locally before the device side is
+ * ready. Only when reverse is unavailable (e.g. some Wi-Fi adb
+ * setups) do we fall back to `adb forward`, where the local
+ * accept proves nothing — there the handshake (a real protocol
+ * frame from the server) is retried against the same server
+ * process until it speaks. Either way the tunnel is torn down
+ * once the session is established; it is not needed afterwards.
  *
  * Robustness behaviour:
  *
  * - Unexpected socket drop: by default the client reconnects with
- *   exponential backoff (configurable, can be disabled). A
- *   reconnect is a full session restart — old server process
- *   killed, stale forward removed and re-added, server respawned —
- *   but the jar is not re-pushed (it is already on the device).
- *   The attempt counter resets once a HELLO arrives, so a server
- *   that accepts TCP but never speaks does not reset the backoff.
+ *   exponential backoff (configurable, can be disabled). The
+ *   device server serves exactly one session and then exits, so
+ *   a reconnect is a full session restart — fresh abstract socket
+ *   name, fresh tunnel, server respawned — but the jar is not
+ *   re-pushed (it is already on the device). The attempt counter
+ *   resets once a HELLO arrives, so a server that connects but
+ *   never speaks does not reset the backoff.
  * - HELLO may be re-sent at any time (rotation / resize). Every
  *   HELLO emits 'hello' again with the new geometry; a 'resize'
  *   event is additionally emitted when dimensions or codec change.
@@ -36,10 +50,12 @@
  * - Clean shutdown: stop() is idempotent, cancels any pending
  *   reconnect, destroys the socket, terminates the spawned
  *   `adb shell` child (SIGTERM, escalating to SIGKILL), and
- *   removes the adb forward. Note that killing the local adb
- *   client does not by itself guarantee the on-device process
- *   dies; the server is expected to exit when its socket closes,
- *   which is why the socket is destroyed first.
+ *   removes any adb tunnel still up. Note that killing the local
+ *   adb client does not by itself guarantee the on-device process
+ *   dies; the server exits when its socket closes, which is why
+ *   the socket is destroyed first. A server that somehow survives
+ *   is harmless: the next session uses a different abstract
+ *   socket name, so it can never be mistaken for the new server.
  * - 'error' is only emitted when a listener is attached
  *   (EventEmitter throws on an unlistened 'error'); failures are
  *   always logged and also surfaced via 'disconnect' /
@@ -60,11 +76,12 @@
  *                                   with no (more) reconnects
  *
  * The adb/socket primitives can be injected via `deps`
- * ({spawn, execFile, createConnection}) so the lifecycle —
- * including reconnect — is testable without a device.
+ * ({spawn, execFile, createConnection, createServer}) so the
+ * lifecycle — including reconnect — is testable without a device.
  */
 
 const { EventEmitter } = require('node:events');
+const crypto = require('node:crypto');
 const net = require('node:net');
 const { spawn: defaultSpawn, execFile: defaultExecFile } = require('node:child_process');
 
@@ -147,6 +164,8 @@ class OwnEngineClient extends EventEmitter {
     this.serial = serial;
     this.serverJarPath = serverJarPath;
     this.localPort = positiveInt(localPort, 27183, 'localPort', 65535);
+    // Deprecated: the device side is an abstract socket now, not
+    // a TCP port. Accepted (and validated) for caller compatibility.
     this.devicePort = positiveInt(devicePort, 27183, 'devicePort', 65535);
     this.maxSize = positiveInt(maxSize, 1920, 'maxSize');
     this.bitRate = positiveInt(bitRate, 8_000_000, 'bitRate');
@@ -179,6 +198,7 @@ class OwnEngineClient extends EventEmitter {
     this._execFile = deps.execFile || defaultExecFile;
     this._createConnection = deps.createConnection
       || ((port, host) => net.createConnection(port, host));
+    this._createServer = deps.createServer || (() => net.createServer());
 
     this.state = 'idle'; // idle|starting|connected|reconnecting|stopping|stopped
     this.hello = null;
@@ -194,6 +214,9 @@ class OwnEngineClient extends EventEmitter {
     this._child = null;
     this._parser = new FrameParser();
     this._forwardActive = false;
+    // Establishment tunnel, alive only until the handshake lands:
+    // {mode: 'reverse'|'forward', socketName, localPort, listener}
+    this._tunnel = null;
     this._startPromise = null;
     this._stopPromise = null;
     this._generation = 0; // bumped by stop() to cancel in-flight work
@@ -312,7 +335,13 @@ class OwnEngineClient extends EventEmitter {
 
   /**
    * One full session bring-up: stale-forward cleanup, optional jar
-   * push, forward, server spawn, TCP connect with retries.
+   * push, tunnel, server spawn, handshake.
+   *
+   * Reverse first (host listens, device connects — no accept
+   * race); forward only as fallback when reverse cannot be
+   * established. Each attempt gets a fresh abstract socket name,
+   * so a leftover server process from an earlier run is never
+   * reachable by, or confused with, this session.
    */
   async _bringUp(generation, { pushJar }) {
     // A previous crashed run may have left our forward bound;
@@ -325,21 +354,132 @@ class OwnEngineClient extends EventEmitter {
       this._checkGeneration(generation);
     }
 
-    await this._execAdb(['forward', `tcp:${this.localPort}`, `tcp:${this.devicePort}`]);
-    this._forwardActive = true;
-    this._checkGeneration(generation);
+    try {
+      const { socket, frames } = await this._bringUpReverse(generation);
+      this._checkGeneration(generation);
+      this._attachSocket(socket, frames);
+      return;
+    } catch (reverseErr) {
+      this._checkGeneration(generation);
+      this._log('warn',
+        `adb reverse path failed (${reverseErr.message}); falling back to adb forward`);
+      await this._teardownTunnel();
+      await this._killChild();
+      this._checkGeneration(generation);
+    }
 
-    this._childExitInfo = null;
-    this._spawnServer();
-    this._checkGeneration(generation);
-
-    const { socket, frames } = await this._connectWithRetry(generation);
+    const { socket, frames } = await this._bringUpForward(generation);
     this._checkGeneration(generation);
     this._attachSocket(socket, frames);
   }
 
+  _newSocketName() {
+    return `phonect_${crypto.randomBytes(4).toString('hex')}`;
+  }
+
+  async _bringUpReverse(generation) {
+    const socketName = this._newSocketName();
+    // Listen BEFORE spawning anything on the device: when the
+    // server connects out through the reverse tunnel, we are
+    // already accepting. This ordering is the whole point.
+    const { listener, port } = await this._listenOnFreePort();
+    this._tunnel = { mode: 'reverse', socketName, localPort: port, listener };
+    try {
+      this._checkGeneration(generation);
+      await this._execAdb(['reverse', `localabstract:${socketName}`, `tcp:${port}`]);
+      this._checkGeneration(generation);
+      this._childExitInfo = null;
+      this._spawnServer(socketName, false);
+      this._checkGeneration(generation);
+      const accepted = await this._acceptWithHandshake(generation, listener);
+      // Established: the tunnel has done its job. Removing it now
+      // (the live connection is unaffected) leaves nothing stale
+      // behind for the next session to trip over.
+      await this._teardownTunnel();
+      return accepted;
+    } catch (err) {
+      await this._teardownTunnel();
+      throw err;
+    }
+  }
+
+  async _bringUpForward(generation) {
+    const socketName = this._newSocketName();
+    await this._execAdb(['forward', `tcp:${this.localPort}`, `localabstract:${socketName}`]);
+    this._forwardActive = true;
+    this._tunnel = { mode: 'forward', socketName, localPort: this.localPort, listener: null };
+    try {
+      this._checkGeneration(generation);
+      this._childExitInfo = null;
+      this._spawnServer(socketName, true);
+      this._checkGeneration(generation);
+      const connected = await this._connectWithRetry(generation);
+      await this._teardownTunnel();
+      return connected;
+    } catch (err) {
+      await this._teardownTunnel();
+      throw err;
+    }
+  }
+
+  /** Listen on localPort, stepping up while the port is taken. */
+  _listenOnFreePort() {
+    const attempt = (port) => new Promise((resolve, reject) => {
+      const listener = this._createServer();
+      const onError = (err) => {
+        try { listener.close(); } catch { /* never listened */ }
+        reject(err);
+      };
+      listener.once('error', onError);
+      listener.listen(port, '127.0.0.1', () => {
+        listener.removeListener('error', onError);
+        // Late listener errors must not crash the session; the
+        // accept wait below has its own timeout/child checks.
+        listener.on('error', (err) => this._log('warn', `listener error: ${err.message}`));
+        resolve({ listener, port });
+      });
+    });
+    return (async () => {
+      let lastError = null;
+      for (let offset = 0; offset < 10; offset += 1) {
+        const port = this.localPort + offset;
+        if (port > 65535) break;
+        try {
+          return await attempt(port);
+        } catch (err) {
+          lastError = err;
+          if (err.code !== 'EADDRINUSE') throw err;
+          this._log('warn', `local port ${port} busy, trying ${port + 1}`);
+        }
+      }
+      throw lastError || new Error(`no free local port near ${this.localPort}`);
+    })();
+  }
+
+  /** Close the establishment listener and remove the adb tunnel. */
+  async _teardownTunnel() {
+    const tunnel = this._tunnel;
+    this._tunnel = null;
+    this._forwardActive = false;
+    if (!tunnel) return;
+    if (tunnel.listener) {
+      try { tunnel.listener.close(); } catch { /* already closed */ }
+    }
+    try {
+      if (tunnel.mode === 'reverse') {
+        await this._execAdb(['reverse', '--remove', `localabstract:${tunnel.socketName}`]);
+      } else {
+        await this._execAdb(['forward', '--remove', `tcp:${tunnel.localPort}`]);
+      }
+    } catch (err) {
+      // Expected if adbd already dropped it; never fatal.
+      this._log('debug', `tunnel remove: ${err.message}`);
+    }
+  }
+
   async _cleanupSession() {
     await this._killChild();
+    await this._teardownTunnel();
     if (this._forwardActive) {
       this._forwardActive = false;
       await this._removeForward();
@@ -379,7 +519,7 @@ class OwnEngineClient extends EventEmitter {
     this._forwardActive = false;
   }
 
-  _spawnServer() {
+  _spawnServer(socketName, tunnelForward) {
     const args = [
       '-s', this.serial,
       'shell',
@@ -387,12 +527,15 @@ class OwnEngineClient extends EventEmitter {
       'app_process',
       '/',
       SERVER_MAIN_CLASS,
-      `port=${this.devicePort}`,
+      `socket=${socketName}`,
+      `tunnelForward=${tunnelForward ? 'true' : 'false'}`,
       `maxSize=${this.maxSize}`,
       `bitRate=${this.bitRate}`,
       `fps=${this.fps}`,
     ];
-    this._log('info', `spawning engine server on ${this.serial} (port ${this.devicePort})`);
+    this._log('info',
+      `spawning engine server on ${this.serial} (socket ${socketName}, `
+      + `${tunnelForward ? 'forward' : 'reverse'} tunnel)`);
     const child = this._spawn(this.adbPath, args, {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -472,16 +615,129 @@ class OwnEngineClient extends EventEmitter {
   // ------------------------------------------------------------ socket
 
   /**
-   * Connect AND handshake. A bare TCP connect proves nothing here:
-   * `adb forward` accepts the local connection immediately, before
-   * the on-device server (a JVM started via app_process, hundreds
-   * of ms) is listening, then closes it when the device port
-   * refuses. Treating that local accept as an established session
-   * made every start "disconnect" and respawn the server in a
-   * loop. So an attempt only succeeds once a real protocol frame
-   * arrives (the server sends a LOG frame on accept; we also PING
-   * and accept PONG). Attempts that close early are retried
-   * against the SAME server process and forward — no respawn.
+   * Wait for the device server to connect out through the reverse
+   * tunnel AND prove itself with a real protocol frame (it sends
+   * a LOG frame immediately; we also PING and accept PONG). A
+   * connection that closes before any frame is not a session —
+   * keep accepting until the deadline. Fails fast if the server
+   * process exits or stop() intervenes.
+   */
+  _acceptWithHandshake(generation, listener) {
+    const deadline = Date.now() + this.connectTimeoutMs;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let handshaking = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        clearInterval(checker);
+        listener.removeListener('connection', onConnection);
+      };
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const succeed = (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        fail(new Error(
+          `engine server did not connect through the adb reverse tunnel `
+          + `within ${this.connectTimeoutMs}ms`
+          + (this.lastServerLogs.length
+            ? `; last server log: ${this.lastServerLogs[this.lastServerLogs.length - 1]}`
+            : ''),
+        ));
+      }, this.connectTimeoutMs);
+      const checker = setInterval(() => {
+        if (generation !== this._generation || this._intentionalClose) {
+          fail(new Error('phonect engine client stopped during startup'));
+        } else if (this._childExitInfo) {
+          fail(new Error(
+            `engine server exited before connecting (${this._childExitInfo.description})`
+            + (this.lastServerLogs.length
+              ? `; last server log: ${this.lastServerLogs[this.lastServerLogs.length - 1]}`
+              : ''),
+          ));
+        }
+      }, 25);
+      checker.unref?.();
+      const onConnection = (socket) => {
+        if (settled || handshaking) {
+          try { socket.destroy(); } catch { /* ignore */ }
+          return;
+        }
+        handshaking = true;
+        this._handshakeSocket(socket, deadline)
+          .then((frames) => succeed({ socket, frames }))
+          .catch((err) => {
+            handshaking = false;
+            this._log('debug', `reverse handshake attempt failed: ${err.message}`);
+          });
+      };
+      listener.on('connection', onConnection);
+    });
+  }
+
+  /** Resolve with the first protocol frames from a fresh socket. */
+  _handshakeSocket(socket, deadline) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const parser = new FrameParser();
+      const timer = setTimeout(() => {
+        fail(new Error('no frame from engine server (handshake timeout)'));
+      }, Math.max(1, deadline - Date.now()));
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.removeListener('error', fail);
+        socket.removeListener('close', onClose);
+        socket.removeListener('data', onData);
+      };
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try { socket.destroy(); } catch { /* ignore */ }
+        reject(err);
+      };
+      const onClose = () => fail(new Error(
+        'connection closed before engine server handshake',
+      ));
+      const onData = (chunk) => {
+        let frames;
+        try {
+          frames = parser.push(chunk);
+        } catch (err) {
+          fail(err);
+          return;
+        }
+        if (frames.length === 0 || settled) return;
+        settled = true;
+        cleanup();
+        resolve(frames);
+      };
+      socket.once('error', fail);
+      socket.once('close', onClose);
+      socket.on('data', onData);
+      try { socket.write(pingPacket(Date.now() * 1000)); } catch { /* close will fire */ }
+    });
+  }
+
+  /**
+   * Forward-mode connect AND handshake. A bare TCP connect proves
+   * nothing here: `adb forward` accepts the local connection
+   * immediately, before the on-device server (a JVM started via
+   * app_process, hundreds of ms) is listening on its abstract
+   * socket, then closes it when the device side refuses.
+   * Treating that local accept as an established session made
+   * every start "disconnect" and respawn the server in a loop.
+   * So an attempt only succeeds once a real protocol frame
+   * arrives. Attempts that close early are retried against the
+   * SAME server process and forward — no respawn.
    */
   _connectWithRetry(generation) {
     const deadline = Date.now() + this.connectTimeoutMs;
@@ -508,7 +764,7 @@ class OwnEngineClient extends EventEmitter {
       };
       const onClose = () => fail(new Error(
         'connection closed before engine server handshake '
-        + '(adb forward accepted locally but device port not ready yet)',
+        + '(adb forward accepted locally but device socket not ready yet)',
       ));
       const onData = (chunk) => {
         let frames;
@@ -642,22 +898,14 @@ class OwnEngineClient extends EventEmitter {
   async _reconnect(generation, attempt) {
     if (generation !== this._generation || this._intentionalClose) return;
     try {
-      // The server process survives a host disconnect (it accepts
-      // the next connection), so first reconnect the socket only —
-      // killing/respawning the server on every drop caused the
-      // listen/close loop. Full respawn only if socket reconnect
-      // fails (server actually dead).
-      try {
-        const { socket, frames } = await this._connectWithRetry(generation);
-        this._checkGeneration(generation);
-        this._attachSocket(socket, frames);
-      } catch (socketErr) {
-        if (generation !== this._generation || this._intentionalClose) throw socketErr;
-        this._log('warn', `socket reconnect failed (${socketErr.message}); respawning server`);
-        await this._killChild();
-        this._childExitInfo = null;
-        await this._bringUp(generation, { pushJar: false });
-      }
+      // The device server serves one session and exits, so a
+      // reconnect is a fresh bring-up: new abstract socket name,
+      // new tunnel, new server process (jar already on device).
+      // With reverse as the primary path this cannot hit the old
+      // accept-before-listen race that looped forever.
+      await this._killChild();
+      this._childExitInfo = null;
+      await this._bringUp(generation, { pushJar: false });
     } catch (err) {
       if (generation !== this._generation || this._intentionalClose) return;
       await this._cleanupSession().catch(() => {});

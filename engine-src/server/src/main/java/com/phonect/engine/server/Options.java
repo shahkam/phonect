@@ -4,33 +4,44 @@ package com.phonect.engine.server;
  * Command line options for the phonect device server.
  *
  * <p>Arguments are {@code key=value} pairs, for example
- * {@code port=27183 maxSize=1280 bitRate=8000000 fps=60}. A single bare
- * number is also accepted and treated as the port, which keeps manual
- * {@code app_process} invocations short. Unknown keys are reported and
- * ignored rather than aborting startup: a host that passes a newer option
- * should still get a working stream from an older server build.</p>
+ * {@code socket=phonect_0123abcd tunnelForward=false maxSize=1280
+ * bitRate=8000000 fps=60}. The host connection rides an abstract
+ * local socket with a per-session name — never a fixed TCP port,
+ * so a leftover server can never collide with a new session.
+ * With {@code tunnelForward=false} (the normal {@code adb reverse}
+ * setup) this server connects out to the host; with {@code true}
+ * ({@code adb forward} fallback) it listens and accepts. Unknown
+ * keys are reported and ignored rather than aborting startup: a
+ * host that passes a newer option should still get a working
+ * stream from an older server build.</p>
  */
 final class Options {
-    static final int DEFAULT_PORT = 27183;
+    static final String DEFAULT_SOCKET_NAME = "phonect";
     static final int DEFAULT_MAX_SIZE = 1280;
     static final int DEFAULT_BIT_RATE = 8000000;
     static final int DEFAULT_FPS = 60;
 
-    final int port;
+    /** Abstract local socket name for the host connection. */
+    final String socketName;
+    /** True: listen+accept (adb forward). False: connect out (adb reverse). */
+    final boolean tunnelForward;
     /** Cap for the long edge of the encoded picture; 0 means no cap. */
     final int maxSize;
     final int bitRate;
     final int fps;
 
-    private Options(int port, int maxSize, int bitRate, int fps) {
-        this.port = port;
+    private Options(String socketName, boolean tunnelForward,
+                    int maxSize, int bitRate, int fps) {
+        this.socketName = socketName;
+        this.tunnelForward = tunnelForward;
         this.maxSize = maxSize;
         this.bitRate = bitRate;
         this.fps = fps;
     }
 
     static Options parse(String[] args) {
-        int port = DEFAULT_PORT;
+        String socketName = DEFAULT_SOCKET_NAME;
+        boolean tunnelForward = false;
         int maxSize = DEFAULT_MAX_SIZE;
         int bitRate = DEFAULT_BIT_RATE;
         int fps = DEFAULT_FPS;
@@ -43,24 +54,29 @@ final class Options {
                 String text = arg.startsWith("--") ? arg.substring(2) : arg;
                 int eq = text.indexOf('=');
                 if (eq < 0) {
-                    Integer bare = parseInt(text);
-                    if (bare != null) {
-                        port = bare.intValue();
-                    } else {
-                        ServerLog.stdout("ignoring unrecognised argument: " + arg);
-                    }
+                    ServerLog.stdout("ignoring unrecognised argument: " + arg);
                     continue;
                 }
                 String key = text.substring(0, eq).trim();
                 String value = text.substring(eq + 1).trim();
+                if ("socket".equals(key)) {
+                    if (isValidSocketName(value)) {
+                        socketName = value;
+                    } else {
+                        ServerLog.stdout("ignoring invalid socket name: " + value);
+                    }
+                    continue;
+                }
+                if ("tunnelForward".equals(key) || "tunnel_forward".equals(key)) {
+                    tunnelForward = "true".equalsIgnoreCase(value);
+                    continue;
+                }
                 Integer number = parseInt(value);
                 if (number == null) {
                     ServerLog.stdout("ignoring non-numeric value for " + key + ": " + value);
                     continue;
                 }
-                if ("port".equals(key)) {
-                    port = number.intValue();
-                } else if ("maxSize".equals(key) || "max_size".equals(key)) {
+                if ("maxSize".equals(key) || "max_size".equals(key)) {
                     maxSize = number.intValue();
                 } else if ("bitRate".equals(key) || "bit_rate".equals(key)
                         || "bitrate".equals(key)) {
@@ -73,14 +89,28 @@ final class Options {
             }
         }
 
-        // Clamp to ranges the encoder and socket layers can actually honour.
-        port = clamp(port, 1, 65535, DEFAULT_PORT);
+        // Clamp to ranges the encoder can actually honour.
         if (maxSize != 0) {
             maxSize = clamp(maxSize, 160, 8192, DEFAULT_MAX_SIZE);
         }
         bitRate = clamp(bitRate, 100000, 100000000, DEFAULT_BIT_RATE);
         fps = clamp(fps, 1, 120, DEFAULT_FPS);
-        return new Options(port, maxSize, bitRate, fps);
+        return new Options(socketName, tunnelForward, maxSize, bitRate, fps);
+    }
+
+    private static boolean isValidSocketName(String value) {
+        if (value == null || value.length() == 0 || value.length() > 64) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static Integer parseInt(String text) {
@@ -124,7 +154,7 @@ final class Options {
 
     @Override
     public String toString() {
-        return "port=" + port + " maxSize=" + maxSize
-                + " bitRate=" + bitRate + " fps=" + fps;
+        return "socket=" + socketName + " tunnelForward=" + tunnelForward
+                + " maxSize=" + maxSize + " bitRate=" + bitRate + " fps=" + fps;
     }
 }

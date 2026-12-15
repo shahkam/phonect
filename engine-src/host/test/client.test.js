@@ -89,16 +89,58 @@ class FakeChild extends EventEmitter {
   }
 }
 
+class FakeServer extends EventEmitter {
+  constructor() {
+    super();
+    this.listening = false;
+    this.port = null;
+  }
+
+  listen(port, _host, callback) {
+    this.port = port;
+    this.listening = true;
+    queueMicrotask(callback);
+  }
+
+  close() {
+    this.listening = false;
+  }
+}
+
 function makeHarness(overrides = {}) {
   const harness = {
     execCalls: [],
     spawnCalls: [],
     sockets: [],
+    servers: [],
     children: [],
     connectMode: 'ok', // 'ok' | 'fail' | 'adb-race' (accept then close, N times)
     adbRaceCloses: 0,
     execFailure: null, // (args) => Error | null
     childExitsImmediately: false,
+  };
+  // Reverse tunnel: the client listens first, then spawns the
+  // device server, which connects OUT to the listener. Simulate
+  // that device-side connect when the server is spawned (the
+  // accept listener is attached by then). In forward-fallback
+  // mode the listener is already closed, so this is a no-op.
+  harness.deliverReverseConnection = () => {
+    const server = harness.servers.at(-1);
+    if (!server || !server.listening || harness.connectMode === 'fail') return;
+    const socket = new FakeSocket();
+    socket.port = server.port;
+    socket.host = '127.0.0.1';
+    harness.sockets.push(socket);
+    queueMicrotask(() => {
+      if (socket.destroyed || !server.listening) return;
+      server.emit('connection', socket);
+      // Real server sends a LOG frame immediately on connect.
+      queueMicrotask(() => {
+        if (!socket.destroyed) {
+          socket.feed(encodePacket(TYPE.LOG, 0, 0, 'host connected'));
+        }
+      });
+    });
   };
   const deps = {
     execFile(file, args, _options, callback) {
@@ -113,6 +155,7 @@ function makeHarness(overrides = {}) {
       harness.spawnCalls.push({ file, args: [...args] });
       const child = new FakeChild();
       harness.children.push(child);
+      if (!harness.childExitsImmediately) harness.deliverReverseConnection();
       if (harness.childExitsImmediately) {
         queueMicrotask(() => {
           child.exitCode = 1;
@@ -148,6 +191,11 @@ function makeHarness(overrides = {}) {
         });
       });
       return socket;
+    },
+    createServer() {
+      const server = new FakeServer();
+      harness.servers.push(server);
+      return server;
     },
   };
   harness.client = new OwnEngineClient({
@@ -186,24 +234,38 @@ test('constructor rejects unsafe serials and missing jar path', () => {
   assert.ok(new OwnEngineClient({ ...base, serial: '192.168.1.5:5555' }));
 });
 
-test('start: stale-forward cleanup, push, forward, spawn, connect; events; stop', async () => {
+test('start: stale-forward cleanup, push, reverse tunnel, spawn, connect; events; stop', async () => {
   const h = makeHarness();
   const { client } = h;
   const helloPromise = onceEvent(client, 'hello');
   await client.start();
 
-  assert.deepEqual(h.execArgs(), [
-    '-s emulator-5554 forward --remove tcp:27183',
+  // Reverse is primary: host listens, device connects out to a
+  // per-session abstract socket; the tunnel is removed once the
+  // handshake lands.
+  const execArgs = h.execArgs();
+  assert.equal(execArgs.length, 4);
+  assert.equal(execArgs[0], '-s emulator-5554 forward --remove tcp:27183');
+  assert.equal(
+    execArgs[1],
     `-s emulator-5554 push /fake/phonect-server.jar ${REMOTE_JAR_PATH}`,
-    '-s emulator-5554 forward tcp:27183 tcp:27183',
-  ]);
+  );
+  const reverseMatch = execArgs[2].match(
+    /^-s emulator-5554 reverse localabstract:(phonect_[0-9a-f]+) tcp:27183$/,
+  );
+  assert.ok(reverseMatch, `reverse tunnel set up: ${execArgs[2]}`);
+  assert.equal(
+    execArgs[3],
+    `-s emulator-5554 reverse --remove localabstract:${reverseMatch[1]}`,
+  );
   assert.equal(h.spawnCalls.length, 1);
   assert.equal(h.spawnCalls[0].file, '/fake/adb');
   assert.deepEqual(h.spawnCalls[0].args, [
     '-s', 'emulator-5554', 'shell',
     `CLASSPATH=${REMOTE_JAR_PATH}`,
     'app_process', '/', SERVER_MAIN_CLASS,
-    'port=27183', 'maxSize=1600', 'bitRate=6000000', 'fps=30',
+    `socket=${reverseMatch[1]}`, 'tunnelForward=false',
+    'maxSize=1600', 'bitRate=6000000', 'fps=30',
   ]);
   assert.equal(h.sockets.length, 1);
   assert.equal(h.sockets[0].host, '127.0.0.1');
@@ -265,14 +327,16 @@ test('start: stale-forward cleanup, push, forward, spawn, connect; events; stop'
   assert.equal(pong.ptsMicros, sent[5].ptsMicros);
   assert.ok(pong.rttMs >= 0 && pong.rttMs < 1000);
 
-  // Clean shutdown: socket destroyed, child terminated, forward
-  // removed, single 'close', and no reconnect afterwards.
+  // Clean shutdown: socket destroyed, child terminated, single
+  // 'close', and no reconnect afterwards. The reverse tunnel was
+  // already removed when the handshake landed, so stop() issues
+  // no further adb commands.
   const closePromise = onceEvent(client, 'close');
   await client.stop();
   await closePromise;
   assert.equal(socket.destroyed, true);
   assert.deepEqual(h.children[0].kills, ['SIGTERM']);
-  assert.equal(h.execArgs().at(-1), '-s emulator-5554 forward --remove tcp:27183');
+  assert.match(h.execArgs().at(-1), /reverse --remove localabstract:phonect_[0-9a-f]+$/);
   assert.equal(client.connected, false);
   assert.equal(client.sendTouch({ action: 0, x: 0, y: 0 }), false);
   await sleep(40);
@@ -310,7 +374,10 @@ test('unexpected drop reconnects with backoff, without re-pushing the jar', asyn
     1,
     'jar pushed only on the initial start',
   );
-  assert.equal(h.spawnCalls.length, 1, 'socket-only reconnect, server not respawned');
+  // The device server serves one session and exits, so a
+  // reconnect respawns it (fresh abstract socket + tunnel) —
+  // but the jar is not re-pushed.
+  assert.equal(h.spawnCalls.length, 2, 'server respawned for the new session');
   await client.stop();
 });
 
@@ -340,7 +407,7 @@ test('backoff grows and caps while reconnect attempts keep failing; stop cancels
   assert.equal(h.sockets.length, socketCount, 'stop cancels pending reconnects');
 });
 
-test('reconnect disabled: drop is terminal, error then close, forward removed', async () => {
+test('reconnect disabled: drop is terminal, error then close, tunnel removed', async () => {
   const h = makeHarness({ reconnect: false });
   const { client } = h;
   await client.start();
@@ -349,7 +416,8 @@ test('reconnect disabled: drop is terminal, error then close, forward removed', 
   h.sockets[0].drop();
   assert.match((await errorPromise).message, /closed/);
   await closePromise;
-  assert.equal(h.execArgs().at(-1), '-s emulator-5554 forward --remove tcp:27183');
+  // Tunnel was removed at handshake time; nothing left to clean.
+  assert.match(h.execArgs().at(-1), /reverse --remove localabstract:phonect_[0-9a-f]+$/);
   await sleep(30);
   assert.equal(h.sockets.length, 1);
 });
@@ -410,6 +478,12 @@ test('server exiting during startup fails fast instead of timing out', async () 
 
 test('adb-forward race: early closes retry handshake without respawning server', async () => {
   const h = makeHarness({ connectTimeoutMs: 3000 });
+  // Force the forward fallback: reverse tunnel setup unavailable.
+  h.execFailure = (args) => (
+    args.includes('reverse') && !args.includes('--remove')
+      ? new Error('reverse not supported')
+      : null
+  );
   h.adbRaceCloses = 3; // first 3 attempts accepted-then-closed by adb
   const disconnects = [];
   h.client.on('disconnect', (d) => disconnects.push(d));
@@ -426,6 +500,12 @@ test('adb-forward race: early closes retry handshake without respawning server',
 
 test('handshake never speaks: start fails with server log tail, no respawn loop', async () => {
   const h = makeHarness({ connectTimeoutMs: 120 });
+  // Forward fallback path (reverse unavailable), server silent.
+  h.execFailure = (args) => (
+    args.includes('reverse') && !args.includes('--remove')
+      ? new Error('reverse not supported')
+      : null
+  );
   h.adbRaceCloses = 100;
   await assert.rejects(h.client.start(), /could not handshake/);
   assert.equal(h.spawnCalls.length, 1);

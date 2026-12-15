@@ -1,6 +1,7 @@
 package com.phonect.engine.server;
 
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -42,24 +43,24 @@ abstract class MirrorDisplay {
                                 int densityDpi) throws Exception {
         Exception firstFailure;
         try {
-            return SurfaceControlMirror.create(surface, displayWidth, displayHeight,
-                    encoderWidth, encoderHeight);
-        } catch (Throwable error) {
-            firstFailure = error instanceof Exception
-                    ? (Exception) error : new Exception(error);
-            ServerLog.log("SurfaceControl mirroring unavailable ("
-                    + ServerLog.describe(error) + "), trying DisplayManager");
-        }
-        try {
             return VirtualDisplayMirror.create(context, surface,
                     encoderWidth, encoderHeight, densityDpi);
         } catch (Throwable error) {
+            firstFailure = error instanceof Exception
+                    ? (Exception) error : new Exception(error);
             ServerLog.log("DisplayManager mirroring unavailable ("
+                    + ServerLog.describe(error) + "), trying SurfaceControl");
+        }
+        try {
+            return SurfaceControlMirror.create(surface, displayWidth, displayHeight,
+                    encoderWidth, encoderHeight);
+        } catch (Throwable error) {
+            ServerLog.log("SurfaceControl mirroring unavailable ("
                     + ServerLog.describe(error) + ")");
             Exception combined = new Exception(
-                    "no mirroring strategy worked; SurfaceControl: "
+                    "no mirroring strategy worked; DisplayManager: "
                             + ServerLog.describe(firstFailure)
-                            + "; DisplayManager: " + ServerLog.describe(error));
+                            + "; SurfaceControl: " + ServerLog.describe(error));
             combined.initCause(error);
             throw combined;
         }
@@ -255,27 +256,99 @@ abstract class MirrorDisplay {
         static VirtualDisplayMirror create(Context context, Surface surface,
                                            int width, int height, int densityDpi)
                 throws Exception {
+            int density = densityDpi > 0 ? Math.max(72, Math.min(640, densityDpi)) : 320;
+            Throwable lastFailure = null;
+
+            // 1) Hidden static helper meant for shell capture processes:
+            //    DisplayManager.createVirtualDisplay(name,w,h,displayId,surface)
+            //    It resolves the package name from our uid itself.
+            try {
+                Method m = findMethod(DisplayManager.class, "createVirtualDisplay",
+                        String.class, int.class, int.class, int.class, Surface.class);
+                if (m != null) {
+                    Object vd = m.invoke(null, "phonect", width, height, 0, surface);
+                    if (vd instanceof VirtualDisplay) {
+                        ServerLog.log("mirror strategy: static DisplayManager.createVirtualDisplay");
+                        return new VirtualDisplayMirror((VirtualDisplay) vd);
+                    }
+                    throw new IllegalStateException("static createVirtualDisplay returned " + vd);
+                }
+                ServerLog.log("static DisplayManager.createVirtualDisplay not present");
+            } catch (Throwable error) {
+                lastFailure = error;
+                ServerLog.log("static createVirtualDisplay failed: " + ServerLog.describe(error));
+            }
+
             if (context == null) {
                 throw new IllegalStateException("no system context available");
             }
-            Object service = context.getSystemService(Context.DISPLAY_SERVICE);
-            if (!(service instanceof DisplayManager)) {
-                throw new IllegalStateException("display service unavailable");
+            // The system context reports package "android", but we run as
+            // shell uid 2000; DisplayManagerService validates that the
+            // package name belongs to the calling uid and throws
+            // "packageName must match the calling uid". Present the shell
+            // package instead, which is the package of uid 2000.
+            Context shellContext = new ContextWrapper(context) {
+                @Override public String getPackageName() { return "com.android.shell"; }
+                @Override public String getOpPackageName() { return "com.android.shell"; }
+            };
+
+            // 2) DisplayManager bound to the shell-package context.
+            DisplayManager manager = null;
+            try {
+                java.lang.reflect.Constructor<DisplayManager> ctor =
+                        DisplayManager.class.getDeclaredConstructor(Context.class);
+                ctor.setAccessible(true);
+                manager = ctor.newInstance(shellContext);
+            } catch (Throwable error) {
+                lastFailure = error;
+                ServerLog.log("DisplayManager(Context) failed: " + ServerLog.describe(error));
+                Object service = shellContext.getSystemService(Context.DISPLAY_SERVICE);
+                if (service instanceof DisplayManager) manager = (DisplayManager) service;
             }
-            DisplayManager manager = (DisplayManager) service;
-            int density = densityDpi > 0 ? Math.max(72, Math.min(640, densityDpi)) : 320;
+            if (manager == null) throw new IllegalStateException("display service unavailable");
+
+            // 3) VirtualDisplayConfig variant (hidden, used on newer Android).
+            try {
+                Class<?> cfgClass = Class.forName("android.hardware.display.VirtualDisplayConfig");
+                Class<?> builderClass = Class.forName(
+                        "android.hardware.display.VirtualDisplayConfig$Builder");
+                Object builder = builderClass
+                        .getDeclaredConstructor(String.class, int.class, int.class, int.class)
+                        .newInstance("phonect", width, height, density);
+                invoke(builder, "setSurface", surface);
+                invoke(builder, "setFlags",
+                        Integer.valueOf(DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR));
+                Object config = builderClass.getDeclaredMethod("build").invoke(builder);
+                Method m = findMethod(DisplayManager.class, "createVirtualDisplay",
+                        Context.class, cfgClass);
+                if (m != null) {
+                    Object vd = m.invoke(manager, shellContext, config);
+                    if (vd instanceof VirtualDisplay) {
+                        ServerLog.log("mirror strategy: VirtualDisplayConfig + shell context");
+                        return new VirtualDisplayMirror((VirtualDisplay) vd);
+                    }
+                    throw new IllegalStateException("config createVirtualDisplay returned " + vd);
+                }
+                ServerLog.log("createVirtualDisplay(Context,VirtualDisplayConfig) not present");
+            } catch (Throwable error) {
+                lastFailure = error;
+                ServerLog.log("VirtualDisplayConfig strategy failed: "
+                        + ServerLog.describe(error));
+            }
+
+            // 4) Public API through the shell-package manager.
             int autoMirror = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR;
             int[] flagSets = new int[]{
                     autoMirror,
                     autoMirror | DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE,
                     autoMirror | DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC,
             };
-            Throwable lastFailure = null;
             for (int flags : flagSets) {
                 try {
                     VirtualDisplay display = manager.createVirtualDisplay(
                             "phonect", width, height, density, surface, flags);
                     if (display != null) {
+                        ServerLog.log("mirror strategy: public createVirtualDisplay flags=" + flags);
                         return new VirtualDisplayMirror(display);
                     }
                     lastFailure = new IllegalStateException(
@@ -286,9 +359,7 @@ abstract class MirrorDisplay {
                             + " failed: " + ServerLog.describe(error));
                 }
             }
-            if (lastFailure instanceof Exception) {
-                throw (Exception) lastFailure;
-            }
+            if (lastFailure instanceof Exception) throw (Exception) lastFailure;
             throw new Exception(lastFailure);
         }
 
