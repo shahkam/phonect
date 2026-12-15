@@ -109,7 +109,7 @@
   },
   "description": "Mirror and control your Android phone from Windows, macOS and Linux.",
   "devDependencies": {
-    "electron": "33.4.11",
+    "electron": "45.7.0",
     "electron-builder": "^25.1.8"
   },
   "engines": {
@@ -150,7 +150,7 @@
   "main": "src/main/main.js",
   "name": "phonect",
   "optionalDependencies": {
-    "electron": "33.4.11"
+    "electron": "45.7.0"
   },
   "publishConfig": {
     "access": "public",
