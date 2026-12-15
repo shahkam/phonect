@@ -65,12 +65,10 @@ final class AudioCapture {
         int chunkBytes = SAMPLE_RATE * CHANNELS * 2 * FRAME_MS / 1000;
         AudioRecord created = null;
         try {
+            // openRecord() only returns a record that has actually
+            // entered RECORDSTATE_RECORDING (see below).
             created = openRecord();
             record = created;
-            created.startRecording();
-            if (created.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                throw new IllegalStateException("AudioRecord did not enter recording state");
-            }
             ServerLog.log("audio capture started: REMOTE_SUBMIX 48000Hz stereo PCM16");
             byte[] pcm = new byte[chunkBytes];
             boolean loggedSilence = false;
@@ -128,14 +126,14 @@ final class AudioCapture {
      */
     private AudioRecord openRecord() {
         String[] labels = {
-            "REMOTE_SUBMIX 48k stereo, shell-context attribution",
+            "REMOTE_SUBMIX 48k stereo, shell package context",
             "REMOTE_SUBMIX 48k stereo, plain",
-            "REMOTE_SUBMIX 44.1k mono, shell-context attribution",
+            "REMOTE_SUBMIX 48k stereo, shell wrapper + not privacy-sensitive",
         };
         Throwable last = null;
         for (int attempt = 0; attempt < labels.length; attempt++) {
-            int rate = attempt == 2 ? 44100 : SAMPLE_RATE;
-            int channels = attempt == 2 ? 1 : CHANNELS;
+            int rate = SAMPLE_RATE;
+            int channels = CHANNELS;
             int mask = channels == 1
                     ? AudioFormat.CHANNEL_IN_MONO : AudioFormat.CHANNEL_IN_STEREO;
             int minBuffer = AudioRecord.getMinBufferSize(
@@ -160,23 +158,39 @@ final class AudioCapture {
                                     .setChannelMask(mask)
                                     .build())
                             .setBufferSizeInBytes(bufferBytes);
-                    Context shell = shellContext();
+                    Context shell = attempt == 2
+                            ? shellWrapperContext() : shellPackageContext();
                     if (shell != null) builder.setContext(shell);
+                    if (attempt == 2) {
+                        // setPrivacySensitive(false): API 30+, via
+                        // reflection so older devices just skip it.
+                        try {
+                            builder.getClass()
+                                    .getMethod("setPrivacySensitive", boolean.class)
+                                    .invoke(builder, Boolean.FALSE);
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     candidate = builder.build();
                 }
                 if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
                     throw new IllegalStateException("state=" + candidate.getState());
                 }
                 ServerLog.log("[audio-diag] opened " + labels[attempt]);
-                if (rate != SAMPLE_RATE || channels != CHANNELS) {
-                    // Payload header is fixed 48k stereo; resampling is
-                    // out of scope, so only accept exact format for now
-                    // and say so rather than sending mislabeled audio.
-                    candidate.release();
+                // Opening is not enough: on the Xiaomi/HyperOS build in
+                // the 1.4.5 log the first variant opened fine but
+                // startRecording() never entered RECORDSTATE_RECORDING,
+                // and the old code gave up without trying the other
+                // variants. Start here, inside the attempt loop, so a
+                // refused start falls through to the next variant.
+                candidate.startRecording();
+                if (candidate.getRecordingState()
+                        != AudioRecord.RECORDSTATE_RECORDING) {
                     throw new IllegalStateException(
-                            "opened but format " + rate + "Hz/" + channels
-                            + "ch != payload 48000Hz/2ch; not using");
+                            "did not enter recording state (recordingState="
+                            + candidate.getRecordingState() + ")");
                 }
+                ServerLog.log("[audio-diag] recording started: " + labels[attempt]);
                 return candidate;
             } catch (Throwable error) {
                 last = error;
@@ -192,7 +206,21 @@ final class AudioCapture {
                 + " (CAPTURE_AUDIO_OUTPUT likely denied for shell on this OEM build)");
     }
 
-    private static Context shellContext() {
+    /** Real com.android.shell package context (correct attribution). */
+    private static Context shellPackageContext() {
+        Context base = DisplayProbe.systemContext();
+        if (base == null) return null;
+        try {
+            return base.createPackageContext("com.android.shell",
+                    Context.CONTEXT_IGNORE_SECURITY);
+        } catch (Throwable error) {
+            ServerLog.log("[audio-diag] createPackageContext(com.android.shell) failed: "
+                    + ServerLog.describe(error) + "; using wrapper");
+            return shellWrapperContext();
+        }
+    }
+
+    private static Context shellWrapperContext() {
         Context base = DisplayProbe.systemContext();
         if (base == null) return null;
         return new ContextWrapper(base) {

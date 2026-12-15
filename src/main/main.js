@@ -12,6 +12,7 @@ const { normalizeOptions } = require('../core/args');
 const { isUpdateAvailable, pickLatest } = require('../core/version');
 const { decideStage, stageSwitches } = require('../core/launch');
 const { dockBounds, panelVisibility, PANEL_WIDTH, PANEL_DRAWER_WIDTH } = require('../core/panel');
+const { emulatorContentSize } = require('../core/emulator-size');
 const { progressSnapshot } = require('../core/progress');
 const { ensureServerJar } = require('../core/server-jar');
 const { runSelfUpdate, friendlyUpdateError } = require('../core/self-update');
@@ -27,10 +28,6 @@ let panelHideTimer = null;
 let emuWin = null;
 let emuSerial = null;
 let emuFrame = 'aurora';
-// Wide models need a wider emulator WINDOW: inside a portrait
-// stream-aspect window, fold/tablet CSS width clamps to the same
-// size as a phone and the frame change looks like nothing happened.
-const FRAME_RATIO = { fold: 0.8, tablet: 0.76 };
 let stoppingSession = false;
 const clipboardGuard = new ClipboardSyncGuard();
 let clipboardTimer = null;
@@ -320,12 +317,14 @@ function openEmulator(serial, settings, demo) {
   }
   emuSerial = serial || null;
   const area = screen.getPrimaryDisplay().workArea;
-  const height = Math.min(860, area.height - 40);
   const startFrame = normalizeOptions({ ...readSettings(), ...(settings || {}) }).deviceFrame;
   emuFrame = startFrame;
-  const width = Math.round(height * (FRAME_RATIO[startFrame] || 0.46)) + 28;
+  // Size the window FROM the frame model (content size, so the OS
+  // title bar cannot eat the bezel): full frame visible on open,
+  // no manual enlarging needed.
+  const { width, height } = emulatorContentSize({ frame: startFrame, workArea: area });
   emuWin = new BrowserWindow({
-    width, height, minWidth: 260, minHeight: 420,
+    width, height, useContentSize: true, minWidth: 260, minHeight: 420,
     show: false, backgroundColor: '#0c0f0e',
     title: 'Phonect emulator', autoHideMenuBar: true,
     icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
@@ -374,20 +373,30 @@ function closeEmulator() {
   return { ok: true };
 }
 
+function applyEmulatorSize(size) {
+  const area = screen.getDisplayMatching(emuWin.getBounds()).workArea;
+  const b = emuWin.getBounds();
+  // Clear the aspect lock first: some window managers refuse a
+  // programmatic resize that violates the locked aspect, which left
+  // the frame change unapplied until the user resized manually.
+  emuWin.setAspectRatio(0);
+  emuWin.setContentSize(size.width, size.height);
+  const nb = emuWin.getBounds();
+  emuWin.setPosition(
+    Math.max(area.x, Math.min(b.x, area.x + area.width - nb.width)),
+    Math.max(area.y, Math.min(b.y, area.y + area.height - nb.height)));
+  emuWin.setAspectRatio(size.width / size.height);
+  positionPanel();
+}
+
 function resizeEmulatorForStream(w, h) {
   if (!emuWin || emuWin.isDestroyed() || !w || !h) return;
   const area = screen.getDisplayMatching(emuWin.getBounds()).workArea;
   const landscape = w > h;
-  let height = Math.min(landscape ? 560 : 880, area.height - 40);
-  // Frame geometry wins over stream aspect for wide models; the
-  // canvas letterboxes (object-fit: contain) inside the frame.
-  let width = Math.round(height * Math.max(w / h, FRAME_RATIO[emuFrame] || 0)) + 28;
-  if (width > area.width - 120) { width = area.width - 120; height = Math.round((width - 28) * (h / w)); }
-  emuWin.setAspectRatio(width / height);
-  const b = emuWin.getBounds();
-  emuWin.setBounds({ x: Math.max(area.x, Math.min(b.x, area.x + area.width - width)),
-    y: Math.max(area.y, Math.min(b.y, area.y + area.height - height)), width, height });
-  positionPanel();
+  applyEmulatorSize(emulatorContentSize({
+    frame: emuFrame, workArea: area, streamRatio: w / h,
+    preferredHeight: landscape ? 560 : 880
+  }));
 }
 
 /** Resizes the emulator window to the selected frame model's aspect. */
@@ -395,17 +404,13 @@ function resizeEmulatorForFrame(frame) {
   emuFrame = frame || 'aurora';
   if (!emuWin || emuWin.isDestroyed()) return;
   const area = screen.getDisplayMatching(emuWin.getBounds()).workArea;
-  const b = emuWin.getBounds();
-  let height = Math.min(b.height, area.height - 40);
-  let width = Math.round(height * (FRAME_RATIO[emuFrame] || 0.46)) + 28;
-  if (width > area.width - 120) {
-    width = area.width - 120;
-    height = Math.round((width - 28) / (FRAME_RATIO[emuFrame] || 0.46));
-  }
-  emuWin.setAspectRatio(width / height);
-  emuWin.setBounds({ x: Math.max(area.x, Math.min(b.x, area.x + area.width - width)),
-    y: Math.max(area.y, Math.min(b.y, area.y + area.height - height)), width, height });
-  positionPanel();
+  const [, contentH] = emuWin.getContentSize();
+  applyEmulatorSize(emulatorContentSize({
+    frame: emuFrame, workArea: area,
+    // Restore a full-size window if it was left shrunk, so the new
+    // frame is fully visible immediately.
+    preferredHeight: Math.max(contentH, Math.min(860, area.height - 48))
+  }));
 }
 
 /* ---------- Download / transfer progress ----------

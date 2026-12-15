@@ -28,6 +28,13 @@ test('audio tries shell-context attribution and logs attempts', () => {
   assert.match(src, /setContext\(shell\)/);
   assert.match(src, /\[audio-diag\]/);
   assert.doesNotMatch(src, /AudioSource\.MIC/);
+  // startRecording must be inside the attempt loop: a variant that
+  // opens but refuses to record falls through to the next variant
+  // instead of giving up (1.4.5 Xiaomi log).
+  const openIdx = src.indexOf('private AudioRecord openRecord()');
+  const startIdx = src.indexOf('candidate.startRecording()');
+  assert.ok(openIdx > 0 && startIdx > openIdx, 'startRecording inside openRecord loop');
+  assert.match(src, /createPackageContext\("com\.android\.shell"/);
 });
 
 test('renderer forwards IME composition text', () => {

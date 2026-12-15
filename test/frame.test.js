@@ -38,17 +38,38 @@ test('emulator frame features render above video and models differ', () => {
   assert.match(css, /\.frame-hinge \{ z-index: 3/);
   // distinct geometry per model (not one shared size)
   for (const f of ['slab','island','fold','tablet','frameless'])
-    assert.match(css, new RegExp(`data-frame="${f}"\\] \\{[^}]*--(fr|fw|bezel)`));
-  assert.match(css, /data-frame="fold"\] \{\s*--fw: min/);
-  assert.match(css, /data-frame="tablet"\] \{\s*--fw: min/);
+    assert.match(css, new RegExp(`data-frame="${f}"\\] \\{[^}]*--(fr|fw|bezel|ratio)`));
+  assert.match(css, /data-frame="fold"\] \{ --ratio: 0\.8/);
+  assert.match(css, /data-frame="tablet"\] \{ --ratio: 0\.76/);
+  assert.match(css, /aspect-ratio: var\(--ratio\)/);
   assert.match(css, /\.phone \{\s*position: relative;/);
 });
 
 test('emulator window resizes to frame aspect (fold/tablet wider)', () => {
   const main = read('src/main/main.js');
-  assert.match(main, /FRAME_RATIO = \{ fold: 0\.8, tablet: 0\.76 \}/);
   assert.match(main, /function resizeEmulatorForFrame/);
   assert.match(main, /resizeEmulatorForFrame\(saved\.deviceFrame\)/);
-  // stream resize must not shrink wide frames back to phone aspect
-  assert.match(main, /Math\.max\(w \/ h, FRAME_RATIO\[emuFrame\]/);
+  // content size so title bars never eat the bezel; aspect lock
+  // cleared before programmatic resize (WMs refuse otherwise)
+  assert.match(main, /useContentSize: true/);
+  assert.match(main, /setAspectRatio\(0\)/);
+  assert.match(main, /setContentSize\(size\.width, size\.height\)/);
+});
+
+test('default emulator size shows full frame for every model', () => {
+  const { emulatorContentSize, FRAME_RATIO } = require('../src/core/emulator-size');
+  for (const area of [{ width: 1920, height: 1040 }, { width: 1366, height: 728 }, { width: 1280, height: 800 }]) {
+    for (const frame of Object.keys(FRAME_RATIO)) {
+      const { width, height } = emulatorContentSize({ frame, workArea: area });
+      assert.ok(height <= area.height - 40, `${frame} height fits`);
+      assert.ok(width <= area.width - 100, `${frame} width leaves panel room`);
+      assert.ok(height >= 600, `${frame} opens tall, not tiny (${height})`);
+      // frame inside window keeps its ratio with margin around it
+      const inner = (width - 28) / (height - 28);
+      assert.ok(Math.abs(inner - FRAME_RATIO[frame]) < 0.02, `${frame} ratio ${inner}`);
+    }
+  }
+  // frame change from a shrunk window restores full height
+  const shrunk = emulatorContentSize({ frame: 'fold', workArea: { width: 1920, height: 1040 }, preferredHeight: 860 });
+  assert.ok(shrunk.width > 640, 'fold opens wide');
 });

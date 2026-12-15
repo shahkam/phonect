@@ -388,7 +388,10 @@ final class UhidKeyboard {
     }
 
     private boolean invoke(Object target, String name, Object a, Object b) {
-        return invokeResult(target, name, a, b) != INVOKE_FAILED;
+        Object result = invokeResult(target, name, a, b);
+        // A Boolean.FALSE return (e.g. layout selection refused) is a
+        // failure too, not just a thrown exception.
+        return result != INVOKE_FAILED && !Boolean.FALSE.equals(result);
     }
 
     private static final Object INVOKE_FAILED = new Object();
