@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { decideStage, stageSwitches, parseStageArg } = require('../src/core/launch');
+const { decideStage, stageSwitches, parseStageArg, proactiveNoSandbox } = require('../src/core/launch');
 
 test('healthy Linux start stays sandboxed (stage 0)', () => {
   assert.equal(decideStage({ platform: 'linux' }), 0);
@@ -44,4 +44,23 @@ test('stage switches', () => {
   assert.deepEqual(stageSwitches(0), []);
   assert.deepEqual(stageSwitches(1), ['no-sandbox']);
   assert.deepEqual(stageSwitches(2), ['no-sandbox', 'disable-gpu']);
+});
+
+test('proactive no-sandbox: root, AppImage, remembered, env', () => {
+  assert.equal(proactiveNoSandbox({ platform: 'linux', uid: 0 }), true);
+  assert.equal(proactiveNoSandbox({ platform: 'linux', uid: 1000, env: { APPIMAGE: '/x' } }), true);
+  assert.equal(proactiveNoSandbox({ platform: 'linux', uid: 1000, probes: { rememberedNoSandbox: true } }), true);
+  assert.equal(proactiveNoSandbox({ platform: 'linux', uid: 1000, env: { PHONECT_NO_SANDBOX: '1' } }), true);
+});
+
+test('proactive no-sandbox: userns blocked and no SUID helper (Ubuntu)', () => {
+  const base = { platform: 'linux', uid: 1000 };
+  assert.equal(proactiveNoSandbox({ ...base, probes: { apparmorRestrictUserns: '1' } }), true);
+  assert.equal(proactiveNoSandbox({ ...base, probes: { unprivilegedUsernsClone: '0' } }), true);
+  assert.equal(proactiveNoSandbox({ ...base, probes: { maxUserNamespaces: '0' } }), true);
+  // SUID helper present: sandbox works even with AppArmor restriction.
+  assert.equal(proactiveNoSandbox({ ...base, probes: { apparmorRestrictUserns: '1', chromeSandboxSuid: true } }), false);
+  // Healthy system: stay sandboxed.
+  assert.equal(proactiveNoSandbox({ ...base, probes: { apparmorRestrictUserns: '0', unprivilegedUsernsClone: '1', maxUserNamespaces: '15559' } }), false);
+  assert.equal(proactiveNoSandbox({ platform: 'win32', uid: 0 }), false);
 });

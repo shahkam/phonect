@@ -11,6 +11,42 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
+const { proactiveNoSandbox } = require(path.join(root, 'src', 'core', 'launch'));
+
+// Fast open is a hard rule: this launcher never downloads or checks
+// anything before spawning Electron. The only pre-spawn work is a few
+// local stat/read probes (microseconds) so a system where Chromium's
+// sandbox cannot work gets --no-sandbox on the FIRST launch instead
+// of crash-then-retry.
+function readSysctl(file) {
+  try { return fs.readFileSync(file, 'utf8').trim(); } catch { return null; }
+}
+function noSandboxMarker() {
+  const cache = process.env.XDG_CACHE_HOME ||
+    path.join(process.env.HOME || root, '.cache');
+  return path.join(cache, 'phonect', 'no-sandbox');
+}
+function sandboxProbes(electron) {
+  let chromeSandboxSuid = false;
+  try {
+    const helper = path.join(path.dirname(electron), 'chrome-sandbox');
+    const st = fs.statSync(helper);
+    chromeSandboxSuid = st.uid === 0 && (st.mode & 0o4000) !== 0;
+  } catch { /* no helper beside the binary */ }
+  return {
+    apparmorRestrictUserns: readSysctl('/proc/sys/kernel/apparmor_restrict_unprivileged_userns'),
+    unprivilegedUsernsClone: readSysctl('/proc/sys/kernel/unprivileged_userns_clone'),
+    maxUserNamespaces: readSysctl('/proc/sys/user/max_user_namespaces'),
+    chromeSandboxSuid,
+    rememberedNoSandbox: fs.existsSync(noSandboxMarker())
+  };
+}
+function rememberNoSandbox() {
+  try {
+    fs.mkdirSync(path.dirname(noSandboxMarker()), { recursive: true });
+    fs.writeFileSync(noSandboxMarker(), 'sandbox unavailable on this system\n');
+  } catch { /* best effort */ }
+}
 const pkg = require(path.join(root, 'package.json'));
 const args = process.argv.slice(2);
 
@@ -50,24 +86,37 @@ function startApp(extraArgs, { sandboxRetried = false, electronRepaired = false 
     // repair it once here instead of dying.
     if (!electronRepaired && process.env.PHONECT_ENSURING_ELECTRON !== '1') {
       const version = (pkg.optionalDependencies && pkg.optionalDependencies.electron) || '33.4.11';
-      console.error(`Electron runtime not found. Installing electron@${version}...`);
+      // One-time repair of a broken install (postinstall normally
+      // guarantees Electron). Async with visible progress — never a
+      // silent multi-minute block that looks like "not opening".
+      console.error(`Electron runtime missing — downloading electron@${version} (one-time repair)...`);
       const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-      const { spawnSync } = require('node:child_process');
-      const result = spawnSync(npm,
-        ['install', '--no-save', '--no-package-lock', `electron@${version}`],
+      const repair = spawn(npm,
+        ['install', '--no-save', '--no-package-lock', '--progress=true', `electron@${version}`],
         { cwd: root, stdio: 'inherit', env: { ...process.env, PHONECT_ENSURING_ELECTRON: '1' } });
-      if (result.status === 0 && electronBinary()) {
-        startApp(extraArgs, { sandboxRetried, electronRepaired: true });
-        return;
-      }
+      repair.on('exit', (code) => {
+        if (code === 0 && electronBinary()) {
+          startApp(extraArgs, { sandboxRetried, electronRepaired: true });
+        } else {
+          console.error('Electron runtime not found. Reinstall Phonect: npm install -g phonect');
+          process.exit(1);
+        }
+      });
+      return;
     }
     console.error('Electron runtime not found. Reinstall Phonect: npm install -g phonect');
     process.exit(1);
   }
   const launchArgs = [root, ...extraArgs];
-  // Electron refuses to run as root without --no-sandbox (containers/CI).
-  if (typeof process.getuid === 'function' && process.getuid() === 0 &&
-      !launchArgs.includes('--no-sandbox')) {
+  // Proactive: root / AppImage / Ubuntu AppArmor userns restriction /
+  // no SUID helper / remembered from a previous crash -> pass
+  // --no-sandbox immediately so the first launch opens, no crash-retry.
+  if (!launchArgs.includes('--no-sandbox') && proactiveNoSandbox({
+    platform: process.platform,
+    uid: typeof process.getuid === 'function' ? process.getuid() : null,
+    env: process.env,
+    probes: process.platform === 'linux' ? sandboxProbes(electron) : {}
+  })) {
     launchArgs.push('--no-sandbox');
   }
   const startedAt = Date.now();
@@ -90,6 +139,7 @@ function startApp(extraArgs, { sandboxRetried = false, electronRepaired = false 
     if (crashedAtStart) {
       console.error('Phonect crashed during start-up (likely the Electron sandbox ' +
         'on this system). Retrying with --no-sandbox --disable-gpu...');
+      rememberNoSandbox(); // next launch skips the crash entirely
       startApp([...extraArgs, '--no-sandbox', '--disable-gpu'], { sandboxRetried: true, electronRepaired });
       return;
     }

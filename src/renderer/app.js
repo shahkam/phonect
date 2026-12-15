@@ -11,7 +11,7 @@ const demo = params.get('demo');
 const state = {
   devices: [],
   selected: null,
-  settings: null,
+  settings: { preset: 'balanced', deviceFrame: 'aurora', frameFinish: 'graphite' },
   presets: {},
   running: false,
   startedAt: null,
@@ -483,6 +483,21 @@ function setupDemoChrome() {
   $('wifiHost').value = '192.168.1.42';
 }
 
+function hideSplash() {
+  const splash = $('splash');
+  if (!splash) return;
+  splash.classList.add('done');
+  setTimeout(() => splash.remove(), 300);
+}
+// Small top bar (no dialog) while background start-up checks run.
+function startupProgress(on) {
+  const bar = $('topProgress'); const fill = $('topProgressFill');
+  if (!bar || progressUi.activeId) return;
+  bar.classList.toggle('hidden', !on);
+  fill.classList.toggle('indeterminate', on);
+  if (!on) fill.style.width = '0%';
+}
+
 async function init() {
   setupDemoChrome();
   const now = new Date();
@@ -510,6 +525,7 @@ async function init() {
     $('aboutPlatform').textContent = demo === 'macos' ? 'macOS' : demo === 'windows' ? 'Windows' : 'Linux';
     $('aboutEngine').textContent = 'Phonect engine · adb';
     applySettings();
+    hideSplash();
     await refreshDevices();
     if (params.get('live')) { setRunning(true); demoLiveCanvas(); log('Demo live session — in-app mirroring'); }
     log('Phonect ready. 2 devices found.');
@@ -517,9 +533,20 @@ async function init() {
     return;
   }
 
-  const [{ settings, presets }, info, engine] = await Promise.all([
-    api.getSettings(), api.appInfo(), api.engineStatus()
-  ]);
+  // Window + splash are already visible. Everything below (settings,
+  // adb presence, device scan) runs async after first paint with the
+  // small top progress bar — nothing blocks opening. No download of
+  // any kind happens at launch; the engine ships in the package.
+  hideSplash();
+  startupProgress(true);
+  let settings; let presets; let info; let engine;
+  try {
+    [{ settings, presets }, info, engine] = await Promise.all([
+      api.getSettings(), api.appInfo(), api.engineStatus()
+    ]);
+  } finally {
+    startupProgress(false);
+  }
   state.settings = settings;
   state.presets = presets;
   $('aboutVersion').textContent = info.version;

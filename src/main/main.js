@@ -1,5 +1,7 @@
 'use strict';
 
+const PROCESS_START = Date.now(); // cold-start budget clock
+
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -26,15 +28,19 @@ const logDir = path.join(app.getPath('userData'), 'logs');
 const logFile = path.join(logDir, 'phonect.log');
 const markerFile = path.join(app.getPath('userData'), 'launch-marker.json');
 
+let logReady = false;
 function logLine(message) {
   const line = `${new Date().toISOString()} ${message}`;
   console.log(line);
   try {
-    fs.mkdirSync(logDir, { recursive: true });
-    try {
-      if (fs.statSync(logFile).size > 1024 * 1024) fs.renameSync(logFile, `${logFile}.old`);
-    } catch { /* no log yet */ }
-    fs.appendFileSync(logFile, `${line}\n`);
+    if (!logReady) {
+      fs.mkdirSync(logDir, { recursive: true });
+      try {
+        if (fs.statSync(logFile).size > 1024 * 1024) fs.renameSync(logFile, `${logFile}.old`);
+      } catch { /* no log yet */ }
+      logReady = true;
+    }
+    fs.appendFile(logFile, `${line}\n`, () => {}); // async: never block start-up
   } catch { /* logging must never break start-up */ }
 }
 
@@ -98,7 +104,10 @@ function createWindow() {
     height: shotPath ? 880 : 880,
     minWidth: 1080,
     minHeight: 680,
-    show: false,
+    // Show immediately: the splash/background paints at once, all
+    // checks run async after first paint. Never gate visibility on
+    // renderer load, downloads or device checks.
+    show: !shotPath,
     backgroundColor: '#0c0f0e',
     title: 'Phonect',
     autoHideMenuBar: true,
@@ -146,8 +155,13 @@ function createWindow() {
     win.once('ready-to-show', () => {
       // Window reached: this launch is healthy, reset the fallback stage.
       writeMarker(0, true);
-      logLine('window shown');
-      win.show();
+      const ms = Date.now() - PROCESS_START;
+      logLine(`window shown in ${ms}ms`);
+      if (!win.isVisible()) win.show();
+      if (process.env.PHONECT_STARTUP_PROBE) {
+        console.log(`PHONECT_WINDOW_VISIBLE_MS=${ms}`);
+        setTimeout(() => app.quit(), 50);
+      }
     });
   }
   win.webContents.setWindowOpenHandler(({ url }) => {

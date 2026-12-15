@@ -62,4 +62,25 @@ function stageSwitches(stage) {
   return [];
 }
 
-module.exports = { MAX_STAGE, parseStageArg, decideStage, stageSwitches };
+// Proactive sandbox detection for the CLI launcher: decide BEFORE the
+// first spawn whether Chromium's sandbox can possibly work, so the
+// first launch does not crash-and-retry (which looked like the app
+// not opening). probes: { apparmorRestrictUserns, unprivilegedUsernsClone,
+// maxUserNamespaces, chromeSandboxSuid, rememberedNoSandbox } — sysctl
+// values as strings/numbers, chromeSandboxSuid true only when the
+// helper exists, is owned by root and has the setuid bit.
+function proactiveNoSandbox({ platform, uid = null, env = {}, probes = {} } = {}) {
+  if (platform !== 'linux') return false;
+  if (uid === 0) return true; // Chromium refuses sandboxed root
+  if (env.APPIMAGE) return true; // AppImage mount cannot carry SUID helper
+  if (env.PHONECT_NO_SANDBOX === '1') return true;
+  if (probes.rememberedNoSandbox) return true; // a previous launch needed it
+  if (probes.chromeSandboxSuid) return false; // SUID helper: sandbox works
+  // No SUID helper: sandbox needs unprivileged user namespaces.
+  if (String(probes.apparmorRestrictUserns) === '1') return true; // Ubuntu 24.04+
+  if (String(probes.unprivilegedUsernsClone) === '0') return true;
+  if (String(probes.maxUserNamespaces) === '0') return true;
+  return false;
+}
+
+module.exports = { MAX_STAGE, parseStageArg, decideStage, stageSwitches, proactiveNoSandbox };
