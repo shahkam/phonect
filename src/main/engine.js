@@ -6,6 +6,7 @@ const path = require('node:path');
 const { parseDevices, parseBattery, parseProps, summarizeProps, parseVersion } = require('../core/parse');
 const { buildSessionArgs, KEY_EVENTS } = require('../core/args');
 const { isSerial, isHost, isPort, isPairingCode } = require('../core/validate');
+const { buildToolArgs } = require('../core/tools');
 
 const exe = (name) => (process.platform === 'win32' ? `${name}.exe` : name);
 
@@ -233,6 +234,17 @@ class Engine {
     const res = await this.adbRun(['-s', serial, 'install', '-r', localPath], { timeout: 10 * 60 * 1000 });
     const text = `${res.stdout} ${res.stderr}`.trim();
     return { ok: /Success/i.test(text), message: text || cleanError(res) };
+  }
+
+  async tool(serial, action, value) {
+    if (!isSerial(serial)) return { ok: false, error: 'Invalid device.' };
+    const built = buildToolArgs(serial.trim(), action, value);
+    if (built.error) return { ok: false, error: built.error };
+    const res = await this.adbRun(built.args, { timeout: 15000 });
+    const text = `${res.stdout} ${res.stderr}`.trim();
+    const failed = !res.ok || /exception|error|unknown command|not found|permission/i.test(text);
+    return { ok: !failed, message: text, note: built.note || '',
+      error: failed ? (text || cleanError(res)) : '' };
   }
 
   async reboot(serial, mode) {

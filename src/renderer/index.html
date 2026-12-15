@@ -58,9 +58,17 @@
   <!-- Stage -->
   <section class="stage">
     <div class="stage-card">
-      <div class="phone" id="phonePreview" aria-hidden="true">
-        <div class="phone-notch"></div>
+      <div class="phone-wrap">
+      <div class="phone" id="phonePreview" data-frame="aurora" data-finish="graphite" aria-hidden="true">
+        <span class="frame-btn btn-power"></span>
+        <span class="frame-btn btn-vol-up"></span>
+        <span class="frame-btn btn-vol-down"></span>
+        <span class="frame-btn btn-action"></span>
         <div class="phone-screen">
+          <div class="frame-camera"><span class="lens"></span></div>
+          <div class="frame-island"><span class="lens"></span></div>
+          <div class="frame-hinge"></div>
+          <div class="frame-glare"></div>
           <div class="phone-clock" id="phoneClock">09:41</div>
           <div class="phone-date" id="phoneDate">Tuesday</div>
           <div class="phone-apps">
@@ -70,6 +78,9 @@
           <div class="phone-status" id="phoneStatus">Waiting for a device</div>
         </div>
       </div>
+      <div class="phone-shadow"></div>
+      </div>
+      <nav class="emu-bar" id="emuBar" aria-label="Device tools"></nav>
       <div class="stage-copy">
         <p class="eyebrow" id="stageEyebrow">Ready when you are</p>
         <h2 id="stageTitle">Mirror your Android phone</h2>
@@ -84,6 +95,8 @@
         </ul>
       </div>
     </div>
+
+    <div class="emu-drawer hidden" id="emuDrawer"></div>
 
     <div class="quickbar" role="toolbar" aria-label="Phone quick actions">
       <button data-key="back" type="button">Back</button>
@@ -113,6 +126,13 @@
     </div>
 
     <section id="tab-quality" class="tab-page">
+      <h3>Device frame</h3>
+      <div id="frameGrid" class="frame-grid" role="radiogroup" aria-label="Device frame"></div>
+      <div class="finish-row">
+        <span class="finish-label">Finish</span>
+        <div id="finishRow" class="finish-dots" role="radiogroup" aria-label="Frame finish"></div>
+      </div>
+
       <h3>Preset</h3>
       <div id="presetGrid" class="preset-grid"></div>
 

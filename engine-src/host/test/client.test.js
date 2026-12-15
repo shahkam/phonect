@@ -1,0 +1,391 @@
+'use strict';
+
+/**
+ * OwnEngineClient lifecycle tests with injected adb/socket fakes —
+ * no device, no adb binary, no real sockets.
+ */
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+
+const { OwnEngineClient, REMOTE_JAR_PATH, SERVER_MAIN_CLASS } = require('../client');
+const { TYPE, VIDEO_FLAG, FrameParser, encodePacket } = require('../protocol');
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+async function waitFor(condition, description, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${description}`);
+    await sleep(2);
+  }
+}
+
+function onceEvent(emitter, name, timeoutMs = 2000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`timed out waiting for '${name}'`)),
+      timeoutMs,
+    );
+    emitter.once(name, (value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+  });
+}
+
+class FakeSocket extends EventEmitter {
+  constructor() {
+    super();
+    this.destroyed = false;
+    this.writableLength = 0;
+    this.writes = [];
+    this.noDelay = false;
+  }
+
+  setNoDelay(value) { this.noDelay = value; }
+
+  setKeepAlive() {}
+
+  write(packet) {
+    this.writes.push(Buffer.from(packet));
+    return true;
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    queueMicrotask(() => this.emit('close'));
+  }
+
+  /** Simulate the peer vanishing. */
+  drop() {
+    this.destroyed = true;
+    this.emit('close');
+  }
+
+  feed(buffer) {
+    this.emit('data', buffer);
+  }
+}
+
+class FakeChild extends EventEmitter {
+  constructor() {
+    super();
+    this.stdout = new EventEmitter();
+    this.stderr = new EventEmitter();
+    this.exitCode = null;
+    this.kills = [];
+  }
+
+  kill(signal) {
+    this.kills.push(signal);
+    if (this.exitCode === null) {
+      this.exitCode = 0;
+      queueMicrotask(() => this.emit('exit', 0, null));
+    }
+    return true;
+  }
+}
+
+function makeHarness(overrides = {}) {
+  const harness = {
+    execCalls: [],
+    spawnCalls: [],
+    sockets: [],
+    children: [],
+    connectMode: 'ok', // 'ok' | 'fail'
+    execFailure: null, // (args) => Error | null
+    childExitsImmediately: false,
+  };
+  const deps = {
+    execFile(file, args, _options, callback) {
+      harness.execCalls.push({ file, args: [...args] });
+      const failure = harness.execFailure ? harness.execFailure(args) : null;
+      process.nextTick(() => {
+        if (failure) callback(failure, '', 'adb said no');
+        else callback(null, '', '');
+      });
+    },
+    spawn(file, args) {
+      harness.spawnCalls.push({ file, args: [...args] });
+      const child = new FakeChild();
+      harness.children.push(child);
+      if (harness.childExitsImmediately) {
+        queueMicrotask(() => {
+          child.exitCode = 1;
+          child.emit('exit', 1, null);
+        });
+      }
+      return child;
+    },
+    createConnection(port, host) {
+      const socket = new FakeSocket();
+      socket.port = port;
+      socket.host = host;
+      harness.sockets.push(socket);
+      queueMicrotask(() => {
+        if (socket.destroyed) return;
+        if (harness.connectMode === 'ok') socket.emit('connect');
+        else socket.emit('error', new Error('connect ECONNREFUSED'));
+      });
+      return socket;
+    },
+  };
+  harness.client = new OwnEngineClient({
+    adbPath: '/fake/adb',
+    serial: 'emulator-5554',
+    serverJarPath: '/fake/phonect-server.jar',
+    localPort: 27183,
+    devicePort: 27183,
+    maxSize: 1600,
+    bitRate: 6_000_000,
+    fps: 30,
+    reconnectInitialDelayMs: 5,
+    reconnectMaxDelayMs: 20,
+    connectTimeoutMs: 500,
+    connectRetryDelayMs: 5,
+    deps,
+    ...overrides,
+  });
+  harness.execArgs = () => harness.execCalls.map((c) => c.args.join(' '));
+  return harness;
+}
+
+function helloFrame(width = 1080, height = 2400) {
+  return encodePacket(TYPE.HELLO, 0, 0, JSON.stringify({
+    width, height, codec: 'h264', fps: 60,
+  }));
+}
+
+test('constructor rejects unsafe serials and missing jar path', () => {
+  const base = { serial: 'abc123', serverJarPath: '/x.jar' };
+  assert.throws(() => new OwnEngineClient({ ...base, serial: 'a; rm -rf /' }), TypeError);
+  assert.throws(() => new OwnEngineClient({ ...base, serial: '-s evil' }), TypeError);
+  assert.throws(() => new OwnEngineClient({ ...base, serial: '' }), TypeError);
+  assert.throws(() => new OwnEngineClient({ serial: 'abc123' }), TypeError);
+  // Wi-Fi serials are legitimate.
+  assert.ok(new OwnEngineClient({ ...base, serial: '192.168.1.5:5555' }));
+});
+
+test('start: stale-forward cleanup, push, forward, spawn, connect; events; stop', async () => {
+  const h = makeHarness();
+  const { client } = h;
+  const helloPromise = onceEvent(client, 'hello');
+  await client.start();
+
+  assert.deepEqual(h.execArgs(), [
+    '-s emulator-5554 forward --remove tcp:27183',
+    `-s emulator-5554 push /fake/phonect-server.jar ${REMOTE_JAR_PATH}`,
+    '-s emulator-5554 forward tcp:27183 tcp:27183',
+  ]);
+  assert.equal(h.spawnCalls.length, 1);
+  assert.equal(h.spawnCalls[0].file, '/fake/adb');
+  assert.deepEqual(h.spawnCalls[0].args, [
+    '-s', 'emulator-5554', 'shell',
+    `CLASSPATH=${REMOTE_JAR_PATH}`,
+    'app_process', '/', SERVER_MAIN_CLASS,
+    'port=27183', 'maxSize=1600', 'bitRate=6000000', 'fps=30',
+  ]);
+  assert.equal(h.sockets.length, 1);
+  assert.equal(h.sockets[0].host, '127.0.0.1');
+  assert.equal(h.sockets[0].port, 27183);
+  assert.equal(h.sockets[0].noDelay, true);
+  assert.equal(client.connected, true);
+
+  const socket = h.sockets[0];
+  socket.feed(helloFrame());
+  const hello = await helloPromise;
+  assert.deepEqual(
+    { width: hello.width, height: hello.height, codec: hello.codec, fps: hello.fps },
+    { width: 1080, height: 2400, codec: 'h264', fps: 60 },
+  );
+
+  // Video + log frames, coalesced into one chunk.
+  const videoPromise = onceEvent(client, 'video');
+  const logPromise = onceEvent(client, 'log');
+  socket.feed(Buffer.concat([
+    encodePacket(TYPE.VIDEO, VIDEO_FLAG.KEYFRAME, 12345, Buffer.from([0, 0, 0, 1, 0x65])),
+    encodePacket(TYPE.LOG, 0, 0, 'encoder ready'),
+  ]));
+  const video = await videoPromise;
+  assert.equal(video.keyframe, true);
+  assert.equal(video.config, false);
+  assert.equal(video.ptsMicros, 12345);
+  assert.deepEqual(video.data, Buffer.from([0, 0, 0, 1, 0x65]));
+  assert.equal(await logPromise, 'encoder ready');
+
+  // Server stdout is surfaced as log lines too.
+  const stdoutLog = onceEvent(client, 'log');
+  h.children[0].stdout.emit('data', Buffer.from('listening on 27183\n'));
+  assert.equal(await stdoutLog, 'listening on 27183');
+
+  // HELLO re-sent on rotation: 'hello' again plus 'resize'.
+  const hello2Promise = onceEvent(client, 'hello');
+  const resizePromise = onceEvent(client, 'resize');
+  socket.feed(helloFrame(2400, 1080));
+  assert.equal((await hello2Promise).width, 2400);
+  assert.equal((await resizePromise).height, 1080);
+  assert.equal(client.hello.width, 2400);
+
+  // Input packets land on the socket in wire format.
+  assert.equal(client.sendTouch({ action: 0, pointerId: 0, x: 10, y: 20 }), true);
+  assert.equal(client.sendKey({ keycode: 66, action: 0 }), true);
+  assert.equal(client.sendText('hi'), true);
+  assert.equal(client.sendScroll({ x: 1, y: 2, dx: 0, dy: -3 }), true);
+  assert.equal(client.ping(), true);
+  const sent = new FrameParser().push(Buffer.concat(socket.writes));
+  assert.deepEqual(
+    sent.map((f) => f.type),
+    [TYPE.TOUCH, TYPE.KEY, TYPE.TEXT, TYPE.SCROLL, TYPE.PING],
+  );
+
+  // PONG echoing the ping timestamp yields an RTT.
+  const pongPromise = onceEvent(client, 'pong');
+  socket.feed(encodePacket(TYPE.PONG, 0, sent[4].ptsMicros));
+  const pong = await pongPromise;
+  assert.equal(pong.ptsMicros, sent[4].ptsMicros);
+  assert.ok(pong.rttMs >= 0 && pong.rttMs < 1000);
+
+  // Clean shutdown: socket destroyed, child terminated, forward
+  // removed, single 'close', and no reconnect afterwards.
+  const closePromise = onceEvent(client, 'close');
+  await client.stop();
+  await closePromise;
+  assert.equal(socket.destroyed, true);
+  assert.deepEqual(h.children[0].kills, ['SIGTERM']);
+  assert.equal(h.execArgs().at(-1), '-s emulator-5554 forward --remove tcp:27183');
+  assert.equal(client.connected, false);
+  assert.equal(client.sendTouch({ action: 0, x: 0, y: 0 }), false);
+  await sleep(40);
+  assert.equal(h.sockets.length, 1, 'no reconnect after intentional stop');
+  await client.stop(); // idempotent
+});
+
+test('unexpected drop reconnects with backoff, without re-pushing the jar', async () => {
+  const h = makeHarness();
+  const { client } = h;
+  await client.start();
+  const helloPromise = onceEvent(client, 'hello');
+  h.sockets[0].feed(helloFrame());
+  await helloPromise;
+
+  const disconnectPromise = onceEvent(client, 'disconnect');
+  const reconnectingPromise = onceEvent(client, 'reconnecting');
+  const reconnectedPromise = onceEvent(client, 'reconnected');
+  const hello2Promise = onceEvent(client, 'hello');
+  h.sockets[0].drop();
+
+  const disconnect = await disconnectPromise;
+  assert.equal(disconnect.willReconnect, true);
+  const reconnecting = await reconnectingPromise;
+  assert.equal(reconnecting.attempt, 1);
+  assert.equal(reconnecting.delayMs, 5);
+
+  await waitFor(() => h.sockets.length === 2 && client.connected, 'second socket');
+  h.sockets[1].feed(helloFrame());
+  await hello2Promise;
+  assert.equal((await reconnectedPromise).attempt, 1);
+  assert.equal(client.stats.reconnects, 1);
+  assert.equal(
+    h.execArgs().filter((a) => a.includes(' push ')).length,
+    1,
+    'jar pushed only on the initial start',
+  );
+  assert.equal(h.spawnCalls.length, 2, 'server respawned for the new session');
+  await client.stop();
+});
+
+test('backoff grows and caps while reconnect attempts keep failing; stop cancels', async () => {
+  const h = makeHarness({
+    reconnectInitialDelayMs: 5,
+    reconnectMaxDelayMs: 12,
+    connectTimeoutMs: 30,
+  });
+  const { client } = h;
+  await client.start();
+  const helloPromise = onceEvent(client, 'hello');
+  h.sockets[0].feed(helloFrame());
+  await helloPromise;
+
+  const delays = [];
+  client.on('reconnecting', ({ delayMs }) => delays.push(delayMs));
+  h.connectMode = 'fail';
+  h.sockets[0].drop();
+
+  await waitFor(() => delays.length >= 3, 'three reconnect schedules');
+  assert.deepEqual(delays.slice(0, 3), [5, 10, 12]);
+
+  await client.stop();
+  const socketCount = h.sockets.length;
+  await sleep(80);
+  assert.equal(h.sockets.length, socketCount, 'stop cancels pending reconnects');
+});
+
+test('reconnect disabled: drop is terminal, error then close, forward removed', async () => {
+  const h = makeHarness({ reconnect: false });
+  const { client } = h;
+  await client.start();
+  const errorPromise = onceEvent(client, 'error');
+  const closePromise = onceEvent(client, 'close');
+  h.sockets[0].drop();
+  assert.match((await errorPromise).message, /closed/);
+  await closePromise;
+  assert.equal(h.execArgs().at(-1), '-s emulator-5554 forward --remove tcp:27183');
+  await sleep(30);
+  assert.equal(h.sockets.length, 1);
+});
+
+test('garbage from the server is a protocol error, surfaced once, then close', async () => {
+  const h = makeHarness({ reconnect: false });
+  const { client } = h;
+  const errors = [];
+  client.on('error', (err) => errors.push(err));
+  await client.start();
+  const closePromise = onceEvent(client, 'close');
+  h.sockets[0].feed(Buffer.from('HTTP/1.1 200 OK\r\n\r\nnot a phonect server'));
+  await closePromise;
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /bad frame magic/);
+});
+
+test('backpressure drops stale moves/scrolls but never discrete input', async () => {
+  const h = makeHarness();
+  const { client } = h;
+  await client.start();
+  const socket = h.sockets[0];
+  socket.writableLength = 10 * 1024 * 1024; // way over the high-water mark
+
+  assert.equal(client.sendTouch({ action: 2, x: 1, y: 1 }), false, 'move dropped');
+  assert.equal(client.sendScroll({ x: 1, y: 1, dx: 0, dy: 1 }), false, 'scroll dropped');
+  assert.equal(client.stats.droppedInputs, 2);
+  assert.equal(socket.writes.length, 0);
+
+  assert.equal(client.sendTouch({ action: 0, x: 1, y: 1 }), true, 'down kept');
+  assert.equal(client.sendTouch({ action: 1, x: 1, y: 1 }), true, 'up kept');
+  assert.equal(client.sendKey({ keycode: 4, action: 0 }), true, 'key kept');
+  assert.equal(client.sendText('x'), true, 'text kept');
+  assert.equal(socket.writes.length, 4);
+  await client.stop();
+});
+
+test('initial push failure rejects start and spawns nothing', async () => {
+  const h = makeHarness();
+  h.execFailure = (args) => (args.includes('push') ? new Error('no device') : null);
+  await assert.rejects(h.client.start(), /adb push .* failed: no device/);
+  assert.equal(h.spawnCalls.length, 0);
+  assert.equal(h.sockets.length, 0);
+  assert.equal(h.client.state, 'idle');
+});
+
+test('server exiting during startup fails fast instead of timing out', async () => {
+  const h = makeHarness({ connectTimeoutMs: 5000 });
+  h.childExitsImmediately = true;
+  h.connectMode = 'fail';
+  const started = Date.now();
+  await assert.rejects(h.client.start(), /exited before accepting/);
+  assert.ok(Date.now() - started < 2000, 'failed fast');
+  // Forward cleaned up after the failed start.
+  assert.equal(h.execArgs().at(-1), '-s emulator-5554 forward --remove tcp:27183');
+});

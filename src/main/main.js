@@ -4,13 +4,67 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron')
 const fs = require('node:fs');
 const path = require('node:path');
 const { Engine } = require('./engine');
+const { OwnEngineSession, ownEngineEnabled } = require('./own-engine');
 const { DEFAULT_OPTIONS, PRESETS } = require('../core/presets');
 const { normalizeOptions } = require('../core/args');
 const { isUpdateAvailable } = require('../core/version');
+const { decideStage, stageSwitches } = require('../core/launch');
 
 const REPO = 'shahkam/phonect';
 let win = null;
 let engine = null;
+let ownEngine = null;
+
+// --- Start-up log + Linux crash self-heal (see src/core/launch.js) ---
+// Every launch appends to <userData>/logs/phonect.log so a failed start
+// leaves evidence behind instead of a silent core dump.
+const logDir = path.join(app.getPath('userData'), 'logs');
+const logFile = path.join(logDir, 'phonect.log');
+const markerFile = path.join(app.getPath('userData'), 'launch-marker.json');
+
+function logLine(message) {
+  const line = `${new Date().toISOString()} ${message}`;
+  console.log(line);
+  try {
+    fs.mkdirSync(logDir, { recursive: true });
+    try {
+      if (fs.statSync(logFile).size > 1024 * 1024) fs.renameSync(logFile, `${logFile}.old`);
+    } catch { /* no log yet */ }
+    fs.appendFileSync(logFile, `${line}\n`);
+  } catch { /* logging must never break start-up */ }
+}
+
+function readMarker() {
+  try { return JSON.parse(fs.readFileSync(markerFile, 'utf8')); } catch { return null; }
+}
+
+function writeMarker(stage, clean) {
+  try {
+    fs.mkdirSync(path.dirname(markerFile), { recursive: true });
+    fs.writeFileSync(markerFile, JSON.stringify({ stage, clean, at: new Date().toISOString() }));
+  } catch { /* best effort */ }
+}
+
+const launchStage = decideStage({
+  platform: process.platform,
+  argv: process.argv.slice(1),
+  marker: readMarker(),
+  env: process.env
+});
+for (const sw of stageSwitches(launchStage)) app.commandLine.appendSwitch(sw);
+if (launchStage >= 2) app.disableHardwareAcceleration();
+writeMarker(launchStage, false);
+logLine(`start version=${app.getVersion()} platform=${process.platform} arch=${process.arch} ` +
+  `electron=${process.versions.electron} stage=${launchStage} argv=${process.argv.slice(1).join(' ')}`);
+if (launchStage > 0) {
+  logLine('previous launch did not reach a window; running with fallback switches ' +
+    `(${stageSwitches(launchStage).join(', ')}). Log file: ${logFile}`);
+}
+
+process.on('uncaughtException', (err) => logLine(`uncaughtException: ${err.stack || err}`));
+process.on('unhandledRejection', (err) => logLine(`unhandledRejection: ${(err && err.stack) || err}`));
+app.on('child-process-gone', (_e, details) =>
+  logLine(`child-process-gone type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`));
 
 function settingsPath() {
   return path.join(app.getPath('userData'), 'settings.json');
@@ -71,9 +125,18 @@ function createWindow() {
   }
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
-    query: demo ? { demo } : {}
+    query: demo ? { demo, ...(process.env.PHONECT_FRAME ? { frame: process.env.PHONECT_FRAME } : {}) } : {}
   });
-  if (!shotPath) win.once('ready-to-show', () => win.show());
+  win.webContents.on('render-process-gone', (_e, details) =>
+    logLine(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`));
+  if (!shotPath) {
+    win.once('ready-to-show', () => {
+      // Window reached: this launch is healthy, reset the fallback stage.
+      writeMarker(0, true);
+      logLine('window shown');
+      win.show();
+    });
+  }
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
@@ -90,13 +153,27 @@ function registerIpc() {
   ipcMain.handle('devices:pair', (_e, host, port, code) => engine.pairWifi(host, port, code));
   ipcMain.handle('devices:disconnect', (_e, serial) => engine.disconnect(serial));
   ipcMain.handle('devices:tcpip', (_e, serial, port) => engine.enableTcpip(serial, port));
-  ipcMain.handle('session:start', (_e, serial, options, title) => engine.startSession(serial, options, title, send));
-  ipcMain.handle('session:stop', () => engine.stopSession());
-  ipcMain.handle('session:info', () => engine.sessionInfo());
+  ipcMain.handle('session:start', (_e, serial, options, title) => {
+    if (ownEngineEnabled()) {
+      if (!ownEngine) ownEngine = new OwnEngineSession({ app, adbPath: engine.adb, log: logLine });
+      return ownEngine.start(serial, options, send);
+    }
+    return engine.startSession(serial, options, title, send);
+  });
+  ipcMain.handle('session:stop', () => (ownEngineEnabled() && ownEngine ? ownEngine.stop() : engine.stopSession()));
+  ipcMain.handle('session:info', () => (ownEngineEnabled() && ownEngine ? ownEngine.info() : engine.sessionInfo()));
+  ipcMain.handle('own:control', (_e, msg) => (ownEngine ? ownEngine.control(msg) : { ok: false, error: 'No Phonect engine session.' }));
   ipcMain.handle('device:key', (_e, serial, name) => engine.key(serial, name));
   ipcMain.handle('device:text', (_e, serial, text) => engine.sendText(serial, text));
   ipcMain.handle('device:url', (_e, serial, url) => engine.openUrl(serial, url));
   ipcMain.handle('device:reboot', (_e, serial, mode) => engine.reboot(serial, mode));
+  ipcMain.handle('device:tool', (_e, serial, action, value) => engine.tool(serial, action, value));
+  ipcMain.handle('app:window', (_e, action) => {
+    if (!win) return { ok: false };
+    if (action === 'fullscreen') win.setFullScreen(!win.isFullScreen());
+    if (action === 'alwaysOnTop') win.setAlwaysOnTop(!win.isAlwaysOnTop());
+    return { ok: true, fullscreen: win.isFullScreen(), alwaysOnTop: win.isAlwaysOnTop() };
+  });
   ipcMain.handle('settings:get', () => ({ settings: readSettings(), presets: PRESETS }));
   ipcMain.handle('settings:set', (_e, settings) => writeSettings(settings));
 

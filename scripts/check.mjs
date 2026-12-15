@@ -11,6 +11,7 @@ const required = [
   'src/main/main.js', 'src/main/preload.js', 'src/main/engine.js',
   'src/renderer/index.html', 'src/renderer/styles.css', 'src/renderer/app.js',
   'assets/icon.svg', 'bin/phonect.js', 'scripts/postinstall.mjs', 'docs/INSTALL.md', 'docs/USER_GUIDE.md',
+  'build-resources/after-install.sh', 'build-resources/after-remove.sh', 'src/core/launch.js',
   'docs/screenshots/phonect-windows.svg', 'docs/screenshots/phonect-macos.svg',
   'docs/screenshots/phonect-linux.svg', 'package-lock.json'
 ];

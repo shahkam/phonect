@@ -1,0 +1,26 @@
+Phonect Engine — Proprietary License
+
+Copyright (c) 2026 Mohammad Reza Hosseini. All rights reserved.
+
+The software in this directory (the "Phonect Engine"), including its
+Android server component, host client, protocol implementation, and
+associated documentation, is proprietary and confidential. It was
+developed independently for the Phonect product.
+
+No part of this software may be copied, reproduced, modified,
+distributed, sublicensed, sold, or used to create derivative works,
+in whole or in part, without the prior written permission of the
+copyright holder, except as part of an unmodified Phonect release
+distributed by the copyright holder.
+
+This software is provided "AS IS", without warranty of any kind,
+express or implied, including but not limited to the warranties of
+merchantability, fitness for a particular purpose, and
+noninfringement. In no event shall the copyright holder be liable
+for any claim, damages, or other liability arising from, out of, or
+in connection with the software or its use.
+
+Third-party components that may be distributed alongside Phonect
+(for example, Android platform tools) remain the property of their
+respective owners and are governed by their own licenses; see the
+NOTICE file in the Phonect distribution.

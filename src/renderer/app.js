@@ -115,6 +115,70 @@ async function refreshDevices(quiet = false) {
   }
 }
 
+/* ---------- device frames ---------- */
+const FRAMES = [
+  { id: 'aurora', name: 'Aurora' },
+  { id: 'slab', name: 'Slab' },
+  { id: 'island', name: 'Island' },
+  { id: 'fold', name: 'Fold' },
+  { id: 'tablet', name: 'Tablet' },
+  { id: 'frameless', name: 'Frameless' }
+];
+const FINISHES = [
+  { id: 'graphite', name: 'Graphite' },
+  { id: 'sage', name: 'Sage' },
+  { id: 'sand', name: 'Sand' },
+  { id: 'sky', name: 'Sky' },
+  { id: 'blush', name: 'Blush' }
+];
+
+function applyFrame() {
+  const phone = $('phonePreview');
+  phone.dataset.frame = state.settings.deviceFrame || 'aurora';
+  phone.dataset.finish = state.settings.frameFinish || 'graphite';
+  document.querySelectorAll('.frame-option').forEach((el) =>
+    el.classList.toggle('selected', el.dataset.frame === phone.dataset.frame));
+  document.querySelectorAll('.finish-dot').forEach((el) =>
+    el.classList.toggle('selected', el.dataset.finish === phone.dataset.finish));
+}
+
+function renderFramePicker() {
+  const grid = $('frameGrid');
+  grid.innerHTML = '';
+  for (const frame of FRAMES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'frame-option';
+    btn.dataset.frame = frame.id;
+    btn.setAttribute('role', 'radio');
+    btn.innerHTML = `<span class="frame-mini m-${frame.id}"></span><span>${frame.name}</span>`;
+    btn.addEventListener('click', () => {
+      state.settings.deviceFrame = frame.id;
+      applyFrame();
+      saveSettings();
+      log(`Device frame: ${frame.name}`);
+    });
+    grid.appendChild(btn);
+  }
+  const row = $('finishRow');
+  row.innerHTML = '';
+  for (const finish of FINISHES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `finish-dot f-${finish.id}`;
+    btn.dataset.finish = finish.id;
+    btn.title = finish.name;
+    btn.setAttribute('aria-label', `${finish.name} finish`);
+    btn.setAttribute('role', 'radio');
+    btn.addEventListener('click', () => {
+      state.settings.frameFinish = finish.id;
+      applyFrame();
+      saveSettings();
+    });
+    row.appendChild(btn);
+  }
+}
+
 /* ---------- settings ---------- */
 const TOGGLES = ['audio', 'stayAwake', 'turnScreenOff', 'alwaysOnTop', 'fullscreen', 'showTouches', 'viewOnly', 'powerOffOnClose', 'record'];
 const SELECTS = ['codec', 'keyboard', 'mouse'];
@@ -126,6 +190,7 @@ function applySettings() {
   for (const id of SELECTS) $(id).value = s[id];
   for (const id of SLIDERS) $(id).value = s[id];
   $('recordPath').value = s.recordPath || '';
+  applyFrame();
   renderPresets();
   renderOutputs();
 }
@@ -222,6 +287,191 @@ async function act(label, fn) {
   return res;
 }
 
+
+/* ---------- emulator tool bar ---------- */
+const ICONS = {
+  rotate: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 3v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  power: '<path d="M12 3v8M6.3 6.5a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  volUp: '<path d="M4 9v6h4l5 4V5L8 9H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  volDown: '<path d="M4 9v6h4l5 4V5L8 9H4zM16 9a4 4 0 0 1 0 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  mute: '<path d="M4 9v6h4l5 4V5L8 9H4zM16 9l6 6M22 9l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  sun: '<circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M19.4 4.6l-1.8 1.8M6.4 17.6l-1.8 1.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  gps: '<path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="10" r="2.8" fill="none" stroke="currentColor" stroke-width="2"/>',
+  wifi: '<path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10.5 10.5 0 0 1 13 0M8.6 16a6 6 0 0 1 6.8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.4" fill="currentColor"/>',
+  plane: '<path d="M21 15.5v-2l-8.5-5V3.8a1.3 1.3 0 0 0-2.6 0v4.7L1.4 13.5v2l8.5-2.4v5l-2.4 1.7v1.7l3.7-1 3.7 1v-1.7l-2.4-1.7v-5l8.5 2.4z" fill="currentColor"/>',
+  bt: '<path d="M7 8l10 8-5 4V4l5 4L7 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  battery: '<rect x="2.5" y="8" width="17" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M22 11v3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><rect x="5" y="10.5" width="8" height="4" rx="1" fill="currentColor"/>',
+  camera: '<path d="M4 8h3l2-2.5h6L17 8h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="14" r="3.4" fill="none" stroke="currentColor" stroke-width="2"/>',
+  record: '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4" fill="currentColor"/>',
+  full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  pin: '<path d="M9 4h6l-1 6 3.5 3.5V15H6.5v-1.5L10 10 9 4zM12 15v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>',
+  clip: '<rect x="6" y="4" width="12" height="17" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.5 4.5V3h5v1.5M9.5 11h5M9.5 15h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>',
+  apk: '<path d="M12 3v11M7.5 10L12 14.5 16.5 10M4 19h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14.5h10" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+  quality: '<path d="M4 18V9M10 18V5M16 18v-8M21 18H3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  back: '<path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+  home: '<circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="2"/>',
+  recents: '<rect x="5" y="5" width="14" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+};
+
+const emuState = { rotation: 0, wifi: true, airplane: false, bluetooth: true, batterySaver: false, muted: false };
+
+async function runTool(label, action, value) {
+  const device = needDevice();
+  if (!device) return null;
+  if (demo) { toast(`${label} (demo)`); log(label); return { ok: true }; }
+  const res = await api.tool(device.serial, action, value);
+  if (res.ok) { toast(label); log(label + (res.note ? ` — ${res.note}` : '')); }
+  else { toast(res.error || `${label} failed`, true); log(`${label} failed: ${res.error || ''}`); }
+  return res;
+}
+
+function openDrawer(html) {
+  const drawer = $('emuDrawer');
+  drawer.innerHTML = html;
+  drawer.classList.remove('hidden');
+  return drawer;
+}
+function closeDrawer() { $('emuDrawer').classList.add('hidden'); }
+
+const EMU_TOOLS = [
+  { id: 'rotate', icon: 'rotate', tip: 'Rotate screen', run: async (btn) => {
+      emuState.rotation = (emuState.rotation + 1) % 4;
+      btn.classList.toggle('on', emuState.rotation !== 0);
+      await runTool(`Rotation ${emuState.rotation * 90}°`, 'rotate', emuState.rotation);
+  } },
+  { id: 'power', icon: 'power', tip: 'Power', run: () => act('Power', (d) => api.key(d.serial, 'power')) },
+  'sep',
+  { id: 'volUp', icon: 'volUp', tip: 'Volume up', run: () => runTool('Volume up', 'volumeUp') },
+  { id: 'volDown', icon: 'volDown', tip: 'Volume down', run: () => runTool('Volume down', 'volumeDown') },
+  { id: 'mute', icon: 'mute', tip: 'Mute', run: async (btn) => {
+      emuState.muted = !emuState.muted; btn.classList.toggle('on', emuState.muted);
+      await runTool(emuState.muted ? 'Muted' : 'Unmuted', 'mute');
+  } },
+  { id: 'brightness', icon: 'sun', tip: 'Brightness', run: () => {
+      const drawer = openDrawer(`<h4>Brightness</h4>
+        <input id="emuBright" type="range" min="1" max="100" value="60">
+        <button class="secondary" id="emuBrightClose" type="button">Done</button>
+        <p class="note">Sets the phone brightness directly (turns auto-brightness off).</p>`);
+      drawer.querySelector('#emuBright').addEventListener('input', (e) =>
+        runTool(`Brightness ${e.target.value}%`, 'brightness', Number(e.target.value)));
+      drawer.querySelector('#emuBrightClose').addEventListener('click', closeDrawer);
+  } },
+  'sep',
+  { id: 'gps', icon: 'gps', tip: 'GPS location', run: () => {
+      const drawer = openDrawer(`<h4>GPS location</h4>
+        <label>Latitude<input id="emuLat" type="number" step="0.0001" value="35.6892"></label>
+        <label>Longitude<input id="emuLon" type="number" step="0.0001" value="51.3890"></label>
+        <button class="primary" id="emuGpsSend" type="button">Send location</button>
+        <button class="secondary" id="emuGpsSettings" type="button">Location settings</button>
+        <button class="secondary" id="emuGpsClose" type="button">Close</button>
+        <p class="note">Emulators accept GPS over adb directly. On a real phone this needs a
+        mock-location app set in Developer options — Phonect will tell you honestly instead of faking it.</p>`);
+      drawer.querySelector('#emuGpsSend').addEventListener('click', () =>
+        runTool('GPS location sent', 'gps', {
+          lat: Number(drawer.querySelector('#emuLat').value),
+          lon: Number(drawer.querySelector('#emuLon').value)
+        }));
+      drawer.querySelector('#emuGpsSettings').addEventListener('click', () =>
+        runTool('Location settings opened', 'locationSettings'));
+      drawer.querySelector('#emuGpsClose').addEventListener('click', closeDrawer);
+  } },
+  { id: 'wifi', icon: 'wifi', tip: 'Wi-Fi on/off', on: true, run: async (btn) => {
+      emuState.wifi = !emuState.wifi; btn.classList.toggle('on', emuState.wifi);
+      await runTool(`Wi-Fi ${emuState.wifi ? 'on' : 'off'}`, 'wifi', emuState.wifi);
+  } },
+  { id: 'airplane', icon: 'plane', tip: 'Airplane mode', run: async (btn) => {
+      emuState.airplane = !emuState.airplane; btn.classList.toggle('on', emuState.airplane);
+      await runTool(`Airplane mode ${emuState.airplane ? 'on' : 'off'}`, 'airplane', emuState.airplane);
+  } },
+  { id: 'bluetooth', icon: 'bt', tip: 'Bluetooth on/off', on: true, run: async (btn) => {
+      emuState.bluetooth = !emuState.bluetooth; btn.classList.toggle('on', emuState.bluetooth);
+      await runTool(`Bluetooth ${emuState.bluetooth ? 'on' : 'off'}`, 'bluetooth', emuState.bluetooth);
+  } },
+  { id: 'battery', icon: 'battery', tip: 'Battery saver', run: async (btn) => {
+      emuState.batterySaver = !emuState.batterySaver; btn.classList.toggle('on', emuState.batterySaver);
+      await runTool(`Battery saver ${emuState.batterySaver ? 'on' : 'off'}`, 'batterySaver', emuState.batterySaver);
+  } },
+  'sep',
+  { id: 'shot', icon: 'camera', tip: 'Screenshot', run: () => act('Screenshot', (d) => api.screenshot(d.serial)) },
+  { id: 'record', icon: 'record', tip: 'Record session', run: async (btn) => {
+      const on = !$('record').checked;
+      $('record').checked = on; btn.classList.toggle('on', on); saveSettings();
+      toast(on ? 'Recording on — starts with the session' : 'Recording off');
+      log(`Record ${on ? 'on (applies to next session)' : 'off'}`);
+  } },
+  { id: 'fullscreen', icon: 'full', tip: 'Fullscreen window', run: async (btn) => {
+      if (demo) { toast('Fullscreen (demo)'); return; }
+      const res = await api.windowAction('fullscreen');
+      btn.classList.toggle('on', Boolean(res.fullscreen));
+  } },
+  { id: 'pin', icon: 'pin', tip: 'Always on top', run: async (btn) => {
+      $('alwaysOnTop').checked = !$('alwaysOnTop').checked;
+      btn.classList.toggle('on', $('alwaysOnTop').checked); saveSettings();
+      if (!demo) await api.windowAction('alwaysOnTop');
+      toast(`Always on top ${$('alwaysOnTop').checked ? 'on' : 'off'}`);
+  } },
+  { id: 'quality', icon: 'quality', tip: 'Quality preset', run: () => {
+      const order = ['performance', 'balanced', 'quality', 'gaming'];
+      const next = order[(order.indexOf(state.settings.preset) + 1) % order.length] || 'balanced';
+      const preset = state.presets[next];
+      if (!preset) return;
+      state.settings = { ...state.settings, ...preset.options, preset: next };
+      applySettings(); saveSettings();
+      toast(`Preset: ${preset.name} (applies to next session)`);
+      log(`Preset: ${preset.name}`);
+  } },
+  'sep',
+  { id: 'clip', icon: 'clip', tip: 'Send clipboard text', run: async () => {
+      let text = '';
+      try { text = await navigator.clipboard.readText(); } catch { /* clipboard blocked */ }
+      if (!text) { toast('Clipboard is empty or blocked', true); return; }
+      const device = needDevice(); if (!device) return;
+      if (demo) { toast('Clipboard sent (demo)'); return; }
+      const res = await api.sendText(device.serial, text);
+      toast(res.ok ? 'Clipboard text typed on phone' : (res.error || 'Failed'), !res.ok);
+  } },
+  { id: 'folder', icon: 'folder', tip: 'Send files', run: () => act('Send files', (d) => api.pushFiles(d.serial)) },
+  { id: 'apk', icon: 'apk', tip: 'Install APK', run: () => act('Install APK', (d) => api.installApk(d.serial)) },
+  { id: 'keyboard', icon: 'keyboard', tip: 'Type text', run: () => {
+      const drawer = openDrawer(`<h4>Type on phone</h4>
+        <label>Text<input id="emuText" type="text" placeholder="Type on the phone…"></label>
+        <button class="primary" id="emuTextSend" type="button">Type it</button>
+        <button class="secondary" id="emuTextClose" type="button">Close</button>`);
+      const input = drawer.querySelector('#emuText');
+      input.focus();
+      drawer.querySelector('#emuTextSend').addEventListener('click', () =>
+        act('Send text', (d) => api.sendText(d.serial, input.value)));
+      drawer.querySelector('#emuTextClose').addEventListener('click', closeDrawer);
+  } },
+  'sep',
+  { id: 'back', icon: 'back', tip: 'Back', run: () => act('Back', (d) => api.key(d.serial, 'back')) },
+  { id: 'home', icon: 'home', tip: 'Home', run: () => act('Home', (d) => api.key(d.serial, 'home')) },
+  { id: 'recents', icon: 'recents', tip: 'Recents', run: () => act('Recents', (d) => api.key(d.serial, 'recents')) }
+];
+
+function renderEmuBar() {
+  const bar = $('emuBar');
+  bar.innerHTML = '';
+  for (const tool of EMU_TOOLS) {
+    if (tool === 'sep') {
+      const sep = document.createElement('div');
+      sep.className = 'emu-sep';
+      bar.appendChild(sep);
+      continue;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'emu-btn' + (tool.on ? ' on' : '');
+    btn.dataset.tool = tool.id;
+    btn.setAttribute('aria-label', tool.tip);
+    btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[tool.icon]}</svg><span class="tip">${tool.tip}</span>`;
+    btn.addEventListener('click', () => tool.run(btn));
+    bar.appendChild(btn);
+  }
+}
+
 function bind() {
   $('refreshBtn').addEventListener('click', () => refreshDevices());
   $('startBtn').addEventListener('click', startSession);
@@ -316,7 +566,9 @@ function bind() {
     api.onSessionEvent((event) => {
       if (event.type === 'log') log(event.line);
       if (event.type === 'error') { toast(event.message, true); log(event.message); setRunning(false); }
-      if (event.type === 'closed') { log(`Session closed (code ${event.code})`); setRunning(false); }
+      if (event.type === 'closed') { log(`Session closed (code ${event.code})`); setRunning(false); ownEngineStop(); }
+      if (event.type === 'own-hello') ownEngineHello(event);
+      if (event.type === 'own-frame') ownEngineFrame(event);
     });
   }
 }
@@ -342,6 +594,8 @@ async function init() {
   $('phoneClock').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   $('phoneDate').textContent = now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
   bind();
+  renderFramePicker();
+  renderEmuBar();
 
   if (demo) {
     state.presets = {
@@ -354,7 +608,7 @@ async function init() {
       preset: 'balanced', maxSize: 1280, bitRate: 8, maxFps: 60, codec: 'h264',
       keyboard: 'sdk', mouse: 'sdk', audio: true, stayAwake: true, turnScreenOff: false,
       alwaysOnTop: false, fullscreen: false, showTouches: false, viewOnly: false,
-      powerOffOnClose: false, disableScreensaver: true, record: false, recordPath: ''
+      powerOffOnClose: false, disableScreensaver: true, record: false, recordPath: '', deviceFrame: params.get('frame') || 'aurora', frameFinish: params.get('finish') || 'graphite'
     };
     $('engineBadge').textContent = 'Engine ready';
     $('engineBadge').classList.add('ok');
@@ -386,6 +640,85 @@ async function init() {
   log(`Phonect ${info.version} ready on ${info.platform}.`);
   if (!ready) log('Mirroring engine not found. Reinstall Phonect, or reinstall Phonect.');
   setInterval(() => { if (!state.running) refreshDevices(true); }, 6000);
+}
+
+/* ---------- Phonect own engine (PHONECT_OWN_ENGINE=1): WebCodecs canvas ---------- */
+const own = { canvas: null, ctx: null, decoder: null, configured: false, width: 0, height: 0 };
+
+function ownEngineCanvas() {
+  if (own.canvas) return own.canvas;
+  const screen = document.querySelector('.phone-screen');
+  const canvas = document.createElement('canvas');
+  canvas.id = 'ownCanvas';
+  canvas.tabIndex = 0;
+  canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:5;touch-action:none;outline:none';
+  screen.appendChild(canvas);
+  own.canvas = canvas;
+  own.ctx = canvas.getContext('2d');
+  const pos = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+             y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+  };
+  let down = false;
+  canvas.addEventListener('pointerdown', (e) => { down = true; canvas.setPointerCapture(e.pointerId); canvas.focus();
+    api.ownControl({ kind: 'touch', action: 0, pointerId: 0, ...pos(e), pressure: 1 }); });
+  canvas.addEventListener('pointermove', (e) => { if (down)
+    api.ownControl({ kind: 'touch', action: 2, pointerId: 0, ...pos(e), pressure: 1 }); });
+  const up = (e) => { if (!down) return; down = false;
+    api.ownControl({ kind: 'touch', action: 1, pointerId: 0, ...pos(e), pressure: 0 }); };
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  canvas.addEventListener('wheel', (e) => { e.preventDefault();
+    api.ownControl({ kind: 'scroll', ...pos(e), dx: -e.deltaX / 100, dy: -e.deltaY / 100 }); }, { passive: false });
+  const KEYS = { Backspace: 67, Enter: 66, Escape: 4, Tab: 61, ArrowUp: 19, ArrowDown: 20,
+    ArrowLeft: 21, ArrowRight: 22, Delete: 112, Home: 122, End: 123 };
+  canvas.addEventListener('keydown', (e) => {
+    if (KEYS[e.key]) { e.preventDefault();
+      api.ownControl({ kind: 'key', keycode: KEYS[e.key], action: 0 });
+      api.ownControl({ kind: 'key', keycode: KEYS[e.key], action: 1 });
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
+      api.ownControl({ kind: 'text', text: e.key });
+    }
+  });
+  return canvas;
+}
+
+function ownEngineHello(event) {
+  const canvas = ownEngineCanvas();
+  own.width = event.width; own.height = event.height;
+  canvas.width = event.width; canvas.height = event.height;
+  own.configured = false;
+  log(`Phonect engine stream ${event.width}x${event.height}`);
+}
+
+function ownEngineFrame(event) {
+  if (!('VideoDecoder' in window)) { log('WebCodecs not available in this build'); return; }
+  if (!own.decoder || own.decoder.state === 'closed') {
+    own.decoder = new VideoDecoder({
+      output: (frame) => { own.ctx.drawImage(frame, 0, 0, own.canvas.width, own.canvas.height); frame.close(); },
+      error: (err) => log(`Decoder error: ${err.message}`)
+    });
+    own.configured = false;
+  }
+  if (!own.configured) {
+    if (!event.keyframe || !event.description || !event.codec) return;
+    own.decoder.configure({ codec: event.codec, codedWidth: own.width, codedHeight: own.height,
+      description: event.description, optimizeForLatency: true });
+    own.configured = true;
+  }
+  if (own.decoder.decodeQueueSize > 8 && !event.keyframe) return; // drop to stay live
+  own.decoder.decode(new EncodedVideoChunk({
+    type: event.keyframe ? 'key' : 'delta',
+    timestamp: Number(event.ptsMicros) || performance.now() * 1000,
+    data: event.data
+  }));
+}
+
+function ownEngineStop() {
+  if (own.decoder && own.decoder.state !== 'closed') own.decoder.close();
+  own.decoder = null; own.configured = false;
+  if (own.canvas) { own.canvas.remove(); own.canvas = null; own.ctx = null; }
 }
 
 init();

@@ -24,6 +24,10 @@
         ],
         "from": "engine",
         "to": "engine"
+      },
+      {
+        "from": "engine-src/dist/phonect-server.jar",
+        "to": "engine/phonect-server.jar"
       }
     ],
     "files": [
@@ -32,6 +36,10 @@
       "package.json",
       "LICENSE",
       "NOTICE.md",
+      "engine-src/host/protocol.js",
+      "engine-src/host/client.js",
+      "engine-src/host/annexb.js",
+      "engine-src/LICENSE",
       "!node_modules/electron/**"
     ],
     "icon": "assets/icon.png",
@@ -114,7 +122,13 @@
     "engine/.gitkeep",
     "LICENSE",
     "NOTICE.md",
-    "README.md"
+    "README.md",
+    "engine-src/host/protocol.js",
+    "engine-src/host/client.js",
+    "engine-src/host/annexb.js",
+    "engine-src/dist/phonect-server.jar",
+    "engine-src/LICENSE",
+    "engine-src/README.md"
   ],
   "homepage": "https://github.com/shahkam/phonect",
   "keywords": [
@@ -156,5 +170,5 @@
     "start": "electron .",
     "test": "node --test"
   },
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

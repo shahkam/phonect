@@ -1,0 +1,413 @@
+package com.phonect.engine.server;
+
+import android.content.Context;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Injects host input into the device through the input manager service.
+ *
+ * <p>The injection entry point is a hidden platform API, reached by
+ * reflection; the shell user is normally permitted to use it. Events are
+ * injected asynchronously (mode 0) so a slow target window cannot stall the
+ * control thread. Coordinates arrive normalised to 0..1 against the encoded
+ * picture and are scaled by the <em>display</em> size, because input is
+ * dispatched in display coordinates, not encoder coordinates.</p>
+ *
+ * <p>Touch state is tracked per pointer so multi-touch gestures produce a
+ * single coherent {@link MotionEvent} stream with proper pointer-down/up
+ * actions, as the Android input documentation requires; sending each
+ * pointer as an independent event breaks gestures in most applications.</p>
+ */
+final class InputInjector {
+    static final int ACTION_DOWN = 0;
+    static final int ACTION_UP = 1;
+    static final int ACTION_MOVE = 2;
+    static final int ACTION_CANCEL = 3;
+
+    private static final int INJECT_MODE_ASYNC = 0;
+    private static final int VIRTUAL_DEVICE_ID = -1;
+
+    private static final class Pointer {
+        float x;
+        float y;
+        float pressure;
+    }
+
+    private final Map<Integer, Pointer> pointers = new LinkedHashMap<Integer, Pointer>();
+    private volatile int displayWidth = 1080;
+    private volatile int displayHeight = 2400;
+    private long touchDownTimeMs;
+
+    private Object inputManager;
+    private Method injectMethod;
+    private boolean displayIdFailureLogged;
+
+    void setDisplaySize(int width, int height) {
+        if (width > 0 && height > 0) {
+            displayWidth = width;
+            displayHeight = height;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Touch
+    // ------------------------------------------------------------------
+
+    synchronized void touch(int action, int pointerId,
+                            float normX, float normY, float pressure) {
+        float x = clamp01(normX) * displayWidth;
+        float y = clamp01(normY) * displayHeight;
+        float safePressure = pressure > 0f ? Math.min(pressure, 1f) : 1f;
+        long now = SystemClock.uptimeMillis();
+
+        switch (action) {
+            case ACTION_DOWN: {
+                boolean first = pointers.isEmpty();
+                Pointer pointer = new Pointer();
+                pointer.x = x;
+                pointer.y = y;
+                pointer.pressure = safePressure;
+                pointers.put(Integer.valueOf(pointerId), pointer);
+                if (first) {
+                    touchDownTimeMs = now;
+                }
+                int index = indexOf(pointerId);
+                int eventAction = first
+                        ? MotionEvent.ACTION_DOWN
+                        : MotionEvent.ACTION_POINTER_DOWN
+                                | (index << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+                dispatchMotion(eventAction, now);
+                break;
+            }
+            case ACTION_MOVE: {
+                Pointer pointer = pointers.get(Integer.valueOf(pointerId));
+                if (pointer == null) {
+                    // A move for an unknown pointer (host reconnected
+                    // mid-gesture, say): adopt it silently so later moves
+                    // and the eventual up stay consistent.
+                    pointer = new Pointer();
+                    pointers.put(Integer.valueOf(pointerId), pointer);
+                    if (pointers.size() == 1) {
+                        touchDownTimeMs = now;
+                    }
+                }
+                pointer.x = x;
+                pointer.y = y;
+                pointer.pressure = safePressure;
+                dispatchMotion(MotionEvent.ACTION_MOVE, now);
+                break;
+            }
+            case ACTION_UP: {
+                Pointer pointer = pointers.get(Integer.valueOf(pointerId));
+                if (pointer == null) {
+                    return;
+                }
+                pointer.x = x;
+                pointer.y = y;
+                pointer.pressure = safePressure;
+                int index = indexOf(pointerId);
+                int eventAction = pointers.size() == 1
+                        ? MotionEvent.ACTION_UP
+                        : MotionEvent.ACTION_POINTER_UP
+                                | (index << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+                dispatchMotion(eventAction, now);
+                pointers.remove(Integer.valueOf(pointerId));
+                break;
+            }
+            case ACTION_CANCEL:
+            default: {
+                if (!pointers.isEmpty()) {
+                    dispatchMotion(MotionEvent.ACTION_CANCEL, now);
+                    pointers.clear();
+                }
+                break;
+            }
+        }
+    }
+
+    /** Cancels any in-progress gesture (rotation, disconnect, restart). */
+    synchronized void cancelTouch() {
+        if (!pointers.isEmpty()) {
+            dispatchMotion(MotionEvent.ACTION_CANCEL, SystemClock.uptimeMillis());
+            pointers.clear();
+        }
+    }
+
+    private int indexOf(int pointerId) {
+        int index = 0;
+        for (Integer id : pointers.keySet()) {
+            if (id.intValue() == pointerId) {
+                return index;
+            }
+            index++;
+        }
+        return 0;
+    }
+
+    private void dispatchMotion(int action, long eventTimeMs) {
+        int count = pointers.size();
+        if (count == 0) {
+            return;
+        }
+        MotionEvent.PointerProperties[] properties =
+                new MotionEvent.PointerProperties[count];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
+        int i = 0;
+        for (Map.Entry<Integer, Pointer> entry : pointers.entrySet()) {
+            MotionEvent.PointerProperties props = new MotionEvent.PointerProperties();
+            props.id = entry.getKey().intValue();
+            props.toolType = MotionEvent.TOOL_TYPE_FINGER;
+            properties[i] = props;
+
+            MotionEvent.PointerCoords coord = new MotionEvent.PointerCoords();
+            coord.x = entry.getValue().x;
+            coord.y = entry.getValue().y;
+            coord.pressure = entry.getValue().pressure;
+            coord.size = 1f;
+            coords[i] = coord;
+            i++;
+        }
+        long downTime = touchDownTimeMs > 0 ? touchDownTimeMs : eventTimeMs;
+        MotionEvent event = MotionEvent.obtain(downTime, eventTimeMs, action, count,
+                properties, coords, 0, 0, 1f, 1f,
+                VIRTUAL_DEVICE_ID, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            inject(event);
+        } finally {
+            event.recycle();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Scroll, keys, text
+    // ------------------------------------------------------------------
+
+    void scroll(float normX, float normY, float deltaX, float deltaY) {
+        long now = SystemClock.uptimeMillis();
+        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[1];
+        properties[0] = new MotionEvent.PointerProperties();
+        properties[0].id = 0;
+        properties[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
+
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
+        coords[0] = new MotionEvent.PointerCoords();
+        coords[0].x = clamp01(normX) * displayWidth;
+        coords[0].y = clamp01(normY) * displayHeight;
+        coords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, deltaX);
+        coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, deltaY);
+
+        MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
+                properties, coords, 0, 0, 1f, 1f,
+                VIRTUAL_DEVICE_ID, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            inject(event);
+        } finally {
+            event.recycle();
+        }
+    }
+
+    void key(int keyCode, boolean down) {
+        long now = SystemClock.uptimeMillis();
+        KeyEvent event = new KeyEvent(now, now,
+                down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
+                keyCode, 0, 0, VIRTUAL_DEVICE_ID, 0, 0,
+                InputDevice.SOURCE_KEYBOARD);
+        inject(event);
+    }
+
+    /**
+     * Types text by translating characters to key events through the
+     * virtual keyboard character map. That map is all-or-nothing for a
+     * whole string, so unmappable input is retried character by character
+     * and only the truly unmappable characters are dropped (and logged).
+     * Characters with no key representation at all, such as most emoji or
+     * non-Latin scripts on a Latin map, cannot be typed this way.
+     */
+    void text(String text) {
+        if (text == null || text.length() == 0) {
+            return;
+        }
+        KeyCharacterMap map = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
+        List<KeyEvent> events = new ArrayList<KeyEvent>();
+        int skipped = 0;
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            int special = specialKeyCode(c);
+            if (special != KeyEvent.KEYCODE_UNKNOWN) {
+                long now = SystemClock.uptimeMillis();
+                events.add(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, special,
+                        0, 0, VIRTUAL_DEVICE_ID, 0, 0, InputDevice.SOURCE_KEYBOARD));
+                events.add(new KeyEvent(now, now, KeyEvent.ACTION_UP, special,
+                        0, 0, VIRTUAL_DEVICE_ID, 0, 0, InputDevice.SOURCE_KEYBOARD));
+                i++;
+                continue;
+            }
+            // Consume a run of ordinary characters in one translation.
+            int start = i;
+            while (i < text.length()
+                    && specialKeyCode(text.charAt(i)) == KeyEvent.KEYCODE_UNKNOWN) {
+                i++;
+            }
+            char[] run = text.substring(start, i).toCharArray();
+            KeyEvent[] translated = map == null ? null : map.getEvents(run);
+            if (translated != null) {
+                for (KeyEvent event : translated) {
+                    events.add(event);
+                }
+            } else {
+                for (char single : run) {
+                    KeyEvent[] one = map == null ? null : map.getEvents(new char[]{single});
+                    if (one == null) {
+                        skipped++;
+                    } else {
+                        for (KeyEvent event : one) {
+                            events.add(event);
+                        }
+                    }
+                }
+            }
+        }
+        for (KeyEvent event : events) {
+            event.setSource(InputDevice.SOURCE_KEYBOARD);
+            inject(event);
+        }
+        if (skipped > 0) {
+            ServerLog.log("text input: " + skipped
+                    + " character(s) have no key mapping and were skipped");
+        }
+    }
+
+    private static int specialKeyCode(char c) {
+        switch (c) {
+            case '\n':
+            case '\r':
+                return KeyEvent.KEYCODE_ENTER;
+            case '\t':
+                return KeyEvent.KEYCODE_TAB;
+            case '\b':
+                return KeyEvent.KEYCODE_DEL;
+            default:
+                return KeyEvent.KEYCODE_UNKNOWN;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Injection plumbing
+    // ------------------------------------------------------------------
+
+    private void inject(InputEvent event) {
+        setDisplayId(event);
+        try {
+            Method method = injectMethod();
+            Object result = method.invoke(inputManager, event,
+                    Integer.valueOf(INJECT_MODE_ASYNC));
+            if (result instanceof Boolean && !((Boolean) result).booleanValue()) {
+                ServerLog.stdout("input injection refused for " + event.getClass().getSimpleName());
+            }
+        } catch (Throwable error) {
+            // Drop the cached service handle; the next event re-resolves it,
+            // which recovers from the input service restarting underneath us.
+            inputManager = null;
+            injectMethod = null;
+            ServerLog.log("input injection failed: " + ServerLog.describe(error));
+        }
+    }
+
+    private Method injectMethod() throws Exception {
+        if (injectMethod != null && inputManager != null) {
+            return injectMethod;
+        }
+        Object manager = resolveInputManager();
+        if (manager == null) {
+            throw new IllegalStateException("input manager service unavailable");
+        }
+        Method method = findInjectMethod(manager.getClass());
+        if (method == null) {
+            throw new NoSuchMethodException(
+                    "injectInputEvent not found on " + manager.getClass().getName());
+        }
+        inputManager = manager;
+        injectMethod = method;
+        return method;
+    }
+
+    private Object resolveInputManager() {
+        Context context = DisplayProbe.systemContext();
+        if (context != null) {
+            try {
+                Object service = context.getSystemService(Context.INPUT_SERVICE);
+                if (service != null) {
+                    return service;
+                }
+            } catch (Throwable ignored) {
+                // Try the reflective singletons below.
+            }
+        }
+        String[] classNames = new String[]{
+                "android.hardware.input.InputManager",
+                "android.hardware.input.InputManagerGlobal",
+        };
+        for (String className : classNames) {
+            try {
+                Class<?> clazz = Class.forName(className);
+                Method getInstance = clazz.getDeclaredMethod("getInstance");
+                getInstance.setAccessible(true);
+                Object instance = getInstance.invoke(null);
+                if (instance != null) {
+                    return instance;
+                }
+            } catch (Throwable ignored) {
+                // Next candidate.
+            }
+        }
+        return null;
+    }
+
+    private static Method findInjectMethod(Class<?> owner) {
+        Class<?> current = owner;
+        while (current != null) {
+            try {
+                Method method = current.getDeclaredMethod(
+                        "injectInputEvent", InputEvent.class, int.class);
+                method.setAccessible(true);
+                return method;
+            } catch (Throwable ignored) {
+                current = current.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    /** Targets the main display where the platform exposes that knob. */
+    private void setDisplayId(InputEvent event) {
+        try {
+            Method method = event.getClass().getMethod("setDisplayId", int.class);
+            method.invoke(event, Integer.valueOf(0));
+        } catch (Throwable error) {
+            if (!displayIdFailureLogged) {
+                displayIdFailureLogged = true;
+                ServerLog.stdout("setDisplayId unavailable ("
+                        + ServerLog.describe(error) + "); relying on defaults");
+            }
+        }
+    }
+
+    private static float clamp01(float value) {
+        if (Float.isNaN(value)) {
+            return 0f;
+        }
+        return Math.max(0f, Math.min(1f, value));
+    }
+}

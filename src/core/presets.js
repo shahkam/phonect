@@ -46,7 +46,9 @@ const DEFAULT_OPTIONS = {
   keyboard: 'sdk',
   mouse: 'sdk',
   record: false,
-  recordPath: ''
+  recordPath: '',
+  deviceFrame: 'aurora',
+  frameFinish: 'graphite'
 };
 
 module.exports = { PRESETS, DEFAULT_OPTIONS };

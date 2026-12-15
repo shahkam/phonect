@@ -24,7 +24,9 @@ function normalizeOptions(input = {}) {
     powerOffOnClose: Boolean(o.powerOffOnClose),
     disableScreensaver: Boolean(o.disableScreensaver),
     record: Boolean(o.record),
-    recordPath: typeof o.recordPath === 'string' ? o.recordPath : ''
+    recordPath: typeof o.recordPath === 'string' ? o.recordPath : '',
+    deviceFrame: oneOf(o.deviceFrame, ['aurora', 'slab', 'island', 'fold', 'tablet', 'frameless'], 'aurora'),
+    frameFinish: oneOf(o.frameFinish, ['graphite', 'sage', 'sand', 'sky', 'blush'], 'graphite')
   };
 }
 
