@@ -82,6 +82,7 @@
 
 const { EventEmitter } = require('node:events');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const net = require('node:net');
 const { spawn: defaultSpawn, execFile: defaultExecFile } = require('node:child_process');
 
@@ -98,7 +99,18 @@ const {
   parseHello,
 } = require('./protocol');
 
+// Legacy fixed device path (pre-1.2.7). A stale jar left there by an
+// older version must never run again, so every bring-up deletes it
+// (and any older hash-named jars) before pushing the current one.
 const REMOTE_JAR_PATH = '/data/local/tmp/phonect-server.jar';
+
+// The device jar filename carries a hash of its exact bytes: a new
+// Phonect version can never be mistaken for, or shadowed by, a jar
+// an older version left in /data/local/tmp.
+function remoteJarPathFor(jarBytes) {
+  const hash = crypto.createHash('sha256').update(jarBytes).digest('hex').slice(0, 16);
+  return `/data/local/tmp/phonect-server-${hash}.jar`;
+}
 const SERVER_MAIN_CLASS = 'com.phonect.engine.server.Main';
 
 // Conservative adb serial: USB serials, "emulator-5554", and
@@ -199,6 +211,8 @@ class OwnEngineClient extends EventEmitter {
     this._createConnection = deps.createConnection
       || ((port, host) => net.createConnection(port, host));
     this._createServer = deps.createServer || (() => net.createServer());
+    this._readFile = deps.readFile || ((file) => fs.readFileSync(file));
+    this._remoteJarPath = null;
 
     this.state = 'idle'; // idle|starting|connected|reconnecting|stopping|stopped
     this.hello = null;
@@ -285,7 +299,7 @@ class OwnEngineClient extends EventEmitter {
     this.state = 'starting';
     this._startPromise = (async () => {
       try {
-        await this._bringUp(generation, { pushJar: true });
+        await this._bringUp(generation);
         this.state = 'connected';
       } catch (err) {
         await this._cleanupSession().catch(() => {});
@@ -343,16 +357,30 @@ class OwnEngineClient extends EventEmitter {
    * so a leftover server process from an earlier run is never
    * reachable by, or confused with, this session.
    */
-  async _bringUp(generation, { pushJar }) {
+  async _bringUp(generation) {
     // A previous crashed run may have left our forward bound;
     // removing first (ignoring "not found") makes start idempotent.
     await this._removeForward();
     this._checkGeneration(generation);
 
-    if (pushJar) {
-      await this._execAdb(['push', this.serverJarPath, REMOTE_JAR_PATH]);
-      this._checkGeneration(generation);
+    // Always (re)push the jar, on reconnects too, under a
+    // content-hash filename, after deleting every jar an older
+    // version may have left on the device. Reusing whatever already
+    // sits in /data/local/tmp is how a stale server (one that does
+    // not understand socket=/tunnelForward=) kept running after an
+    // update. The jar is ~24 kB; pushing every time is cheap.
+    const jarBytes = this._readFile(this.serverJarPath);
+    this._remoteJarPath = remoteJarPathFor(jarBytes);
+    try {
+      await this._execAdb(['shell',
+        'rm -f /data/local/tmp/phonect-server.jar /data/local/tmp/phonect-server-*.jar']);
+    } catch (err) {
+      this._log('debug', `stale device jar cleanup: ${err.message}`);
     }
+    this._checkGeneration(generation);
+    await this._execAdb(['push', this.serverJarPath, this._remoteJarPath]);
+    this._log('info', `pushed engine server jar to ${this._remoteJarPath}`);
+    this._checkGeneration(generation);
 
     try {
       const { socket, frames } = await this._bringUpReverse(generation);
@@ -523,7 +551,7 @@ class OwnEngineClient extends EventEmitter {
     const args = [
       '-s', this.serial,
       'shell',
-      `CLASSPATH=${REMOTE_JAR_PATH}`,
+      `CLASSPATH=${this._remoteJarPath || REMOTE_JAR_PATH}`,
       'app_process',
       '/',
       SERVER_MAIN_CLASS,
@@ -900,12 +928,12 @@ class OwnEngineClient extends EventEmitter {
     try {
       // The device server serves one session and exits, so a
       // reconnect is a fresh bring-up: new abstract socket name,
-      // new tunnel, new server process (jar already on device).
+      // new tunnel, new server process, jar re-pushed.
       // With reverse as the primary path this cannot hit the old
       // accept-before-listen race that looped forever.
       await this._killChild();
       this._childExitInfo = null;
-      await this._bringUp(generation, { pushJar: false });
+      await this._bringUp(generation);
     } catch (err) {
       if (generation !== this._generation || this._intentionalClose) return;
       await this._cleanupSession().catch(() => {});
@@ -1057,6 +1085,7 @@ class OwnEngineClient extends EventEmitter {
 module.exports = {
   OwnEngineClient,
   REMOTE_JAR_PATH,
+  remoteJarPathFor,
   SERVER_MAIN_CLASS,
   SERIAL_PATTERN,
 };

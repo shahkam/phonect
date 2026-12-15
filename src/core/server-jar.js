@@ -193,8 +193,41 @@ async function ensureServerJar(opts = {}) {
   }
 }
 
+// Publish-time guard. The .b64 committed in git is the source of
+// truth: a jar sitting in a maintainer clone is a gitignored binary
+// that may be STALE (older than the .b64 after a pull). Re-embedding
+// from that stale jar — the old behaviour — silently overwrote the
+// new .b64 and shipped the old server in the tarball, which is how
+// 1.2.6 still logged "ignoring non-numeric value for socket=...".
+// So: when a valid .b64 exists, the jar is (re)materialized FROM it
+// and the .b64 is never touched. Embedding from the jar only happens
+// when there is no usable .b64 at all.
+function preparePublishJar({ jarPath, b64Path } = {}) {
+  const jar = jarPath || path.join(packageRoot(), 'engine-src', 'dist', JAR_NAME);
+  const b64 = b64Path || `${jar}.b64`;
+  let embedded = null;
+  try { embedded = decodeB64(fs.readFileSync(b64, 'utf8')); } catch { /* none */ }
+  if (embedded) {
+    let current = null;
+    try { current = fs.readFileSync(jar); } catch { /* missing */ }
+    if (!current || !current.equals(embedded)) {
+      writeJarAtomically(jar, embedded);
+      return { ok: true, action: 'materialized-from-b64', jarPath: jar, b64Path: b64 };
+    }
+    return { ok: true, action: 'already-in-sync', jarPath: jar, b64Path: b64 };
+  }
+  if (isValidJarFile(jar)) {
+    const data = fs.readFileSync(jar);
+    const text = data.toString('base64').replace(/(.{76})/g, '$1\n').trimEnd() + '\n';
+    fs.writeFileSync(b64, text);
+    return { ok: true, action: 'embedded-from-jar', jarPath: jar, b64Path: b64 };
+  }
+  return { ok: false, action: 'missing', jarPath: jar, b64Path: b64 };
+}
+
 module.exports = {
   JAR_NAME, B64_NAME, DOWNLOAD_URL, MISSING_ERROR,
   isValidJarBuffer, isValidJarFile, jarCandidates, b64Candidates,
-  findServerJar, materializeFromEmbedded, downloadJar, ensureServerJar
+  findServerJar, materializeFromEmbedded, downloadJar, ensureServerJar,
+  preparePublishJar, embeddedJarBuffer, decodeB64
 };

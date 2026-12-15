@@ -164,5 +164,5 @@
     "test": "node --test",
     "engine:embed": "node scripts/embed-server-jar.mjs"
   },
-  "version": "1.2.6"
+  "version": "1.2.7"
 }

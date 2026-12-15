@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  ensureServerJar, materializeFromEmbedded, isValidJarFile, MISSING_ERROR
+  ensureServerJar, materializeFromEmbedded, isValidJarFile, MISSING_ERROR,
+  preparePublishJar
 } = require('../src/core/server-jar');
 
 const realB64 = path.join(__dirname, '..', 'engine-src', 'dist', 'phonect-server.jar.b64');
@@ -98,4 +99,27 @@ test('ensureServerJar fails with clear error when restore is impossible', async 
   });
   assert.equal(res.ok, false);
   assert.equal(res.error, MISSING_ERROR);
+});
+
+test('preparePublishJar: stale clone jar never overwrites the new embedded copy', () => {
+  // Simulates publishing 1.2.6 from a clone whose gitignored jar was
+  // still the old build: old code re-embedded that stale jar over the
+  // new .b64 and shipped the old server. The .b64 must win, untouched.
+  const dir = tmpDir();
+  const jarPath = path.join(dir, 'phonect-server.jar');
+  const b64Path = `${jarPath}.b64`;
+  const stale = Buffer.concat([
+    Buffer.from('PK\x03\x04'), Buffer.alloc(2000, 7), Buffer.from('classes.dex')
+  ]);
+  fs.writeFileSync(jarPath, stale);
+  fs.copyFileSync(realB64, b64Path);
+  const b64Before = fs.readFileSync(b64Path);
+  const res = preparePublishJar({ jarPath, b64Path });
+  assert.equal(res.ok, true);
+  assert.equal(res.action, 'materialized-from-b64');
+  const expected = Buffer.from(b64Before.toString('utf8').replace(/\s+/g, ''), 'base64');
+  assert.ok(fs.readFileSync(jarPath).equals(expected), 'jar replaced by embedded copy');
+  assert.ok(fs.readFileSync(b64Path).equals(b64Before), 'embedded copy untouched');
+  // Second run is a no-op.
+  assert.equal(preparePublishJar({ jarPath, b64Path }).action, 'already-in-sync');
 });

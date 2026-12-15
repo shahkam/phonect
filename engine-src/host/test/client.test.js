@@ -9,7 +9,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 
-const { OwnEngineClient, REMOTE_JAR_PATH, SERVER_MAIN_CLASS } = require('../client');
+const { OwnEngineClient, REMOTE_JAR_PATH, remoteJarPathFor, SERVER_MAIN_CLASS } = require('../client');
+const FAKE_JAR = Buffer.from('fake-jar-bytes');
+const EXPECTED_REMOTE_JAR = remoteJarPathFor(FAKE_JAR);
 const { TYPE, VIDEO_FLAG, FrameParser, encodePacket } = require('../protocol');
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -192,6 +194,7 @@ function makeHarness(overrides = {}) {
       });
       return socket;
     },
+    readFile() { return FAKE_JAR; },
     createServer() {
       const server = new FakeServer();
       harness.servers.push(server);
@@ -244,25 +247,34 @@ test('start: stale-forward cleanup, push, reverse tunnel, spawn, connect; events
   // per-session abstract socket; the tunnel is removed once the
   // handshake lands.
   const execArgs = h.execArgs();
-  assert.equal(execArgs.length, 4);
+  assert.equal(execArgs.length, 5);
   assert.equal(execArgs[0], '-s emulator-5554 forward --remove tcp:27183');
+  // Stale jars from older versions are deleted from the device,
+  // then the current jar is pushed under its content-hash name.
   assert.equal(
     execArgs[1],
-    `-s emulator-5554 push /fake/phonect-server.jar ${REMOTE_JAR_PATH}`,
+    '-s emulator-5554 shell rm -f /data/local/tmp/phonect-server.jar '
+      + '/data/local/tmp/phonect-server-*.jar',
   );
-  const reverseMatch = execArgs[2].match(
+  assert.match(EXPECTED_REMOTE_JAR, /^\/data\/local\/tmp\/phonect-server-[0-9a-f]{16}\.jar$/);
+  assert.notEqual(EXPECTED_REMOTE_JAR, REMOTE_JAR_PATH);
+  assert.equal(
+    execArgs[2],
+    `-s emulator-5554 push /fake/phonect-server.jar ${EXPECTED_REMOTE_JAR}`,
+  );
+  const reverseMatch = execArgs[3].match(
     /^-s emulator-5554 reverse localabstract:(phonect_[0-9a-f]+) tcp:27183$/,
   );
   assert.ok(reverseMatch, `reverse tunnel set up: ${execArgs[2]}`);
   assert.equal(
-    execArgs[3],
+    execArgs[4],
     `-s emulator-5554 reverse --remove localabstract:${reverseMatch[1]}`,
   );
   assert.equal(h.spawnCalls.length, 1);
   assert.equal(h.spawnCalls[0].file, '/fake/adb');
   assert.deepEqual(h.spawnCalls[0].args, [
     '-s', 'emulator-5554', 'shell',
-    `CLASSPATH=${REMOTE_JAR_PATH}`,
+    `CLASSPATH=${EXPECTED_REMOTE_JAR}`,
     'app_process', '/', SERVER_MAIN_CLASS,
     `socket=${reverseMatch[1]}`, 'tunnelForward=false',
     'maxSize=1600', 'bitRate=6000000', 'fps=30',
@@ -344,7 +356,7 @@ test('start: stale-forward cleanup, push, reverse tunnel, spawn, connect; events
   await client.stop(); // idempotent
 });
 
-test('unexpected drop reconnects with backoff, without re-pushing the jar', async () => {
+test('unexpected drop reconnects with backoff and re-pushes the jar', async () => {
   const h = makeHarness();
   const { client } = h;
   await client.start();
@@ -371,12 +383,12 @@ test('unexpected drop reconnects with backoff, without re-pushing the jar', asyn
   assert.equal(client.stats.reconnects, 1);
   assert.equal(
     h.execArgs().filter((a) => a.includes(' push ')).length,
-    1,
-    'jar pushed only on the initial start',
+    2,
+    'jar re-pushed on reconnect too (never trust a device-side copy)',
   );
   // The device server serves one session and exits, so a
-  // reconnect respawns it (fresh abstract socket + tunnel) —
-  // but the jar is not re-pushed.
+  // reconnect respawns it (fresh abstract socket + tunnel) and
+  // re-pushes the jar under its content-hash name.
   assert.equal(h.spawnCalls.length, 2, 'server respawned for the new session');
   await client.stop();
 });
